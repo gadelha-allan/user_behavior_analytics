@@ -6,59 +6,73 @@ from airflow.providers.amazon.aws.transfers.sql_to_s3 import SqlToS3Operator
 from airflow.operators.bash import BashOperator
 from airflow.operators.python import PythonOperator
 import duckdb
-import pandas as pd
-
-
-def get_s3_folder(s3_bucket, s3_folder):
-    print(f"Simulando download do bucket {s3_bucket}, pasta {s3_folder} para o ambiente local...")
 
 
 def create_user_behaviour_metric():
+    con = duckdb.connect()
+    
+    con.execute("INSTALL httpfs; LOAD httpfs;")
+    con.execute("""
+        CREATE SECRET (
+            TYPE S3,
+            KEY_ID 'minioadmin',
+            SECRET 'minioadmin',
+            REGION 'us-east-1',
+            ENDPOINT 'minio:9000',
+            URL_STYLE 'path',
+            USE_SSL false
+        );
+    """)
 
     q = """
-    with up as (
-      select 
-        * 
-      from 
-        '/opt/airflow/dags/user_purchase.csv'
-    ), 
-    mr as (
-      select 
-        * 
-      from 
-        '/opt/airflow/dags/clean_movie_review/*.parquet'
-    ) 
-    select 
-      up.customer_id, 
-      sum(up.quantity * up.unit_price) as amount_spent, 
-      sum(
-        case when mr.positive_review then 1 else 0 end
-      ) as num_positive_reviews, 
-      count(mr.cid) as num_reviews 
-    from 
-      up 
-      join mr on up.customer_id = mr.cid 
-    group by 
-      up.customer_id
+    COPY (
+        WITH up AS (
+          SELECT * FROM 's3://user-analytics/raw/user_purchase/user_purchase.csv'
+        ), 
+        mr AS (
+          SELECT * FROM 's3://user-analytics/clean/movie_review/*.parquet'
+        ) 
+        SELECT 
+          up.customer_id, 
+          sum(up.quantity * up.unit_price) as amount_spent, 
+          sum(CASE WHEN mr.positive_review THEN 1 ELSE 0 END) as num_positive_reviews, 
+          count(mr.cid) as num_reviews 
+        FROM up 
+        JOIN mr ON up.customer_id = mr.cid 
+        GROUP BY up.customer_id
+    ) TO 's3://user-analytics/analytics/behaviour_metrics.csv' (HEADER, DELIMITER ',');
     """
-
-    duckdb.sql(q).write_csv("/opt/airflow/dags/behaviour_metrics.csv")
-    print("Métricas geradas com sucesso usando DuckDB!")
-
+    con.execute(q)
+    print("Métricas geradas pelo DuckDB e gravadas na camada Analytics do S3!")
 
 
 def check_data_quality():
+    con = duckdb.connect()
     
-    df = pd.read_csv('/opt/airflow/dags/behaviour_metrics.csv')
+    con.execute("INSTALL httpfs; LOAD httpfs;")
+    con.execute("""
+        CREATE SECRET (
+            TYPE S3,
+            KEY_ID 'minioadmin',
+            SECRET 'minioadmin',
+            REGION 'us-east-1',
+            ENDPOINT 'minio:9000',
+            URL_STYLE 'path',
+            USE_SSL false
+        );
+    """)
     
-    if df.empty:
-        raise ValueError("Data Quality Falhou: O arquivo de métricas está vazio!")
+    file_path = "s3://user-analytics/analytics/behaviour_metrics.csv"
+    
+    row_count = con.execute(f"SELECT count(*) FROM '{file_path}'").fetchone()[0]
+    if row_count == 0:
+        raise ValueError("Data Quality Falhou: O arquivo de métricas no S3 está vazio!")
         
-
-    if df['customer_id'].isnull().any():
-        raise ValueError("Data Quality Falhou: Existem IDs de clientes nulos!")
+    null_count = con.execute(f"SELECT count(*) FROM '{file_path}' WHERE customer_id IS NULL").fetchone()[0]
+    if null_count > 0:
+        raise ValueError(f"Data Quality Falhou: Foram encontrados {null_count} customer_ids nulos!")
         
-    print("Data Quality Aprovado: Os dados estão consistentes e prontos para o Dashboard.")
+    print("Data Quality Aprovado via SQL! Dados prontos para o Dashboard.")
 
 
 default_args = {
@@ -79,7 +93,6 @@ with DAG(
     description='DAG to Pull user data and movie review data to analyze their behaviour'
 ) as dag:
 
-    
     create_s3_bucket = S3CreateBucketOperator(
         task_id="create_s3_bucket",
         bucket_name=user_analytics_bucket,
@@ -95,7 +108,6 @@ with DAG(
         replace=True,
     )
 
-
     user_purchase_to_s3 = SqlToS3Operator(
         task_id="user_purchase_to_s3",
         sql_conn_id="postgres_default",
@@ -109,18 +121,6 @@ with DAG(
     movie_classifier = BashOperator(
         task_id="movie_classifier",
         bash_command="python /opt/airflow/dags/random_text_classification.py",
-    )
-
-    get_movie_review_to_warehouse = PythonOperator(
-        task_id="get_movie_review_to_warehouse",
-        python_callable=get_s3_folder,
-        op_kwargs={"s3_bucket": user_analytics_bucket, "s3_folder": "clean/movie_review"},
-    )
-
-    get_user_purchase_to_warehouse = PythonOperator(
-        task_id="get_user_purchase_to_warehouse",
-        python_callable=get_s3_folder,
-        op_kwargs={"s3_bucket": user_analytics_bucket, "s3_folder": "raw/user_purchase"},
     )
 
     get_user_behaviour_metric = PythonOperator(
@@ -138,15 +138,6 @@ with DAG(
         bash_command="cd /opt/airflow/dags && quarto render dashboard.qmd",
     )
 
-
     create_s3_bucket >> [movie_review_to_s3, user_purchase_to_s3]
-    
     movie_review_to_s3 >> movie_classifier
-    
-    movie_classifier >> get_movie_review_to_warehouse
-    
-    user_purchase_to_s3 >> get_user_purchase_to_warehouse
-    
-    [get_movie_review_to_warehouse, get_user_purchase_to_warehouse] >> get_user_behaviour_metric >> check_quality >> generate_dashboard
-
-
+    [movie_classifier, user_purchase_to_s3] >> get_user_behaviour_metric >> check_quality >> generate_dashboard
