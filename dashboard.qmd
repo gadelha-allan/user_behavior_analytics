@@ -33,3 +33,4 @@ fig = px.bar(
     title='Total Gasto por Cliente (Amount Spent)',
     labels={'customer_id': 'ID do Cliente', 'amount_spent': 'Total Gasto'}
 )
+fig.show()
