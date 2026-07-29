@@ -8,25 +8,28 @@ jupyter: python3
 
 ## Análise de Gastos e Reviews
 
-Abaixo, extraímos os dados consolidados pelo DuckDB para visualizar o comportamento de compras dos nossos clientes em relação às suas avaliações de filmes.
+Abaixo, extraímos os dados consolidados pela nossa pipeline (armazenados na camada Analytics do Data Lake) para visualizar o comportamento de compras dos nossos clientes em relação às suas avaliações de filmes.
 
-```{python}
+```{{python}}
 #| echo: false
 import pandas as pd
 import plotly.express as px
 
-# Faço a leitura do nosso CSV final gerado pela task do DuckDB
-df = pd.read_csv('/opt/airflow/dags/behaviour_metrics.csv')
+storage_options = {
+    "key": "minioadmin",
+    "secret": "minioadmin",
+    "client_kwargs": {"endpoint_url": "http://minio:9000"}
+}
 
-# Gero um gráfico de barras cruzando o ID do cliente com o valor gasto
+df = pd.read_csv(
+    's3://user-analytics/analytics/behaviour_metrics.csv',
+    storage_options=storage_options
+)
+
 fig = px.bar(
     df, 
     x='customer_id', 
     y='amount_spent', 
     title='Total Gasto por Cliente (Amount Spent)',
-    labels={'customer_id': 'ID do Cliente', 'amount_spent': 'Total Gasto ($)'},
-    color='num_positive_reviews',
-    color_continuous_scale='Blues'
+    labels={'customer_id': 'ID do Cliente', 'amount_spent': 'Total Gasto'}
 )
-
-fig.show()
