@@ -15,5 +15,5 @@ CREATE TABLE IF NOT EXISTS retail.user_purchase (
 );
 
 COPY retail.user_purchase
-FROM '/seed/user_purchase.csv'
+FROM '/data/seed/user_purchase.csv'
 WITH (FORMAT csv, HEADER true);

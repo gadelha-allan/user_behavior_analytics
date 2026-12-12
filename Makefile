@@ -1,4 +1,4 @@
-.PHONY: up down ci dashboard
+.PHONY: up down clean ci dashboard
 
 # Cria o .env a partir do exemplo na primeira execução
 .env:
@@ -7,7 +7,13 @@
 up: .env
 	docker compose up -d --build
 
+# Para os containers. Os bancos e o MinIO recomeçam vazios na próxima subida,
+# mas os datasets baixados ficam no volume pipeline-data.
 down:
+	docker compose down
+
+# Remove tudo, inclusive os datasets baixados
+clean:
 	docker compose down -v
 
 ci:
