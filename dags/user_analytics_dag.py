@@ -127,9 +127,18 @@ with DAG(
         pd_kwargs={"index": False},
     )
     
+    train_sentiment_model = BashOperator(
+        task_id="train_sentiment_model",
+        bash_command=f"python {DAGS_FOLDER}/jobs/train_sentiment_model.py",
+        env={"PYTHONPATH": DAGS_FOLDER},
+        append_env=True,
+    )
+
     movie_classifier = BashOperator(
         task_id="movie_classifier",
-        bash_command="python /opt/airflow/dags/random_text_classification.py",
+        bash_command=f"python {DAGS_FOLDER}/jobs/classify_reviews.py",
+        env={"PYTHONPATH": DAGS_FOLDER},
+        append_env=True,
     )
 
     get_user_behaviour_metric = PythonOperator(
@@ -148,5 +157,6 @@ with DAG(
     )
 
     create_s3_bucket >> [movie_review_to_s3, user_purchase_to_s3]
-    movie_review_to_s3 >> movie_classifier
+    create_s3_bucket >> train_sentiment_model
+    [movie_review_to_s3, train_sentiment_model] >> movie_classifier
     [movie_classifier, user_purchase_to_s3] >> get_user_behaviour_metric >> check_quality >> generate_dashboard
