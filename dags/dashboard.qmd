@@ -12,14 +12,18 @@ Abaixo, extraímos os dados consolidados pela nossa pipeline (armazenados na cam
 
 ```{python}
 #| echo: false
+import os
+
 import plotly.express as px
 
 from user_analytics.storage import duckdb_connection
 
+# Data da execução (partição), definida pela task generate_dashboard
+ds = os.environ["DASHBOARD_DS"]
 con = duckdb_connection()
 
 df = con.execute(
-    "SELECT * FROM 's3://user-analytics/analytics/behaviour_metrics.csv'"
+    f"SELECT * FROM 's3://user-analytics/analytics/behaviour_metrics/dt={ds}/behaviour_metrics.csv'"
 ).df()
 
 fig = px.bar(
