@@ -1,7 +1,7 @@
 # User Analytics Pipeline
 
-![Airflow](https://img.shields.io/badge/Apache%20Airflow-2.7.2-017CEE?logo=apacheairflow&logoColor=white)
-![Python](https://img.shields.io/badge/Python-3.10-3776AB?logo=python&logoColor=white)
+![Airflow](https://img.shields.io/badge/Apache%20Airflow-2.11-017CEE?logo=apacheairflow&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
 
 Pipeline de dados local que combina **Apache Airflow**, **Spark**, **DuckDB** e **MinIO** para cruzar o histórico de compras dos clientes com suas avaliações de filmes, gerando métricas de comportamento e um dashboard interativo em Quarto/Plotly.
@@ -48,7 +48,8 @@ Serviços orquestrados pelo `docker-compose.yml`:
 
 | Serviço | Imagem | Porta | Função |
 |---|---|---|---|
-| `postgres` | postgres:13 | 5432 | Metadados do Airflow (também usado como origem dos dados de compra) |
+| `airflow-db` | postgres:16 | — | Banco de metadados do Airflow |
+| `source-db` | postgres:16 | 5433 | Banco de origem com as compras (`retail.user_purchase`), populado automaticamente na primeira subida |
 | `minio` | minio/minio | 9000 / 9001 | Data lake compatível com S3 (API / Console) |
 | `airflow-webserver` | build local (`Dockerfile`) | 8080 | Interface web do Airflow |
 | `airflow-scheduler` | build local (`Dockerfile`) | — | Agendador das DAGs |
@@ -60,11 +61,14 @@ Serviços orquestrados pelo `docker-compose.yml`:
 .
 ├── Dockerfile                      # Imagem do Airflow + Java (Spark) + Quarto CLI
 ├── docker-compose.yml              # Orquestra Postgres, MinIO e os serviços do Airflow
-├── Makefile                        # Atalhos: up, down, ci
+├── Makefile                        # Atalhos: up, down, dashboard, ci
 ├── requirements.txt                # Dependências Python da imagem do Airflow
+├── .env.example                    # Credenciais de desenvolvimento (copiado para .env)
 ├── test_dag.py                     # Testes (pytest) de integridade da DAG
+├── docker/source-db/initdb/        # Script que cria e popula retail.user_purchase
 └── dags/
     ├── user_analytics_dag.py           # Definição da DAG principal
+    ├── user_analytics/storage.py       # Configuração do data lake lida do ambiente
     ├── random_text_classification.py   # Job PySpark de classificação (mock)
     ├── movie_review.csv                # Dados de exemplo: reviews de filmes
     ├── user_purchase.csv               # Dados de exemplo: compras dos clientes
@@ -83,10 +87,12 @@ Serviços orquestrados pelo `docker-compose.yml`:
 
 ```bash
 make up
-# equivale a: docker-compose up -d --build
+# equivale a: docker compose up -d --build
 ```
 
-Builda a imagem do Airflow (Java, Quarto CLI e dependências do `requirements.txt`) e sobe Postgres, MinIO, webserver e scheduler.
+Na primeira execução, o `make up` copia `.env.example` para `.env`. É nesse arquivo que ficam todas as credenciais (bancos, MinIO, usuário do Airflow); o `.env` não é versionado. O `docker-compose.yml`, a DAG, o job Spark e o dashboard leem os valores de lá; o código usa as variáveis `S3_*` por meio de `dags/user_analytics/storage.py`.
+
+Builda a imagem do Airflow (Java, Quarto CLI e dependências do `requirements.txt`) e sobe os dois Postgres (metadados e origem), MinIO, webserver e scheduler.
 
 ### 2. Acessar as interfaces
 
@@ -95,66 +101,29 @@ Builda a imagem do Airflow (Java, Quarto CLI e dependências do `requirements.tx
 | Airflow | http://localhost:8080 | `airflow` | `airflow` |
 | Console MinIO | http://localhost:9001 | `minioadmin` | `minioadmin` |
 
-> Credenciais fixas no `docker-compose.yml`, adequadas apenas para desenvolvimento local.
+> Os valores acima são os padrões do `.env.example`, adequados apenas para desenvolvimento local. Para trocá-los, edite o `.env` antes do `make up`.
 
-### 3. Configurar as conexões do Airflow
+### 3. Conexões, banco de origem e execução
 
-A DAG depende de duas conexões que não são criadas automaticamente:
+Nada disso exige passo manual:
 
-```bash
-# Conexão com o MinIO (usada pelos operadores S3)
-docker-compose exec airflow-webserver airflow connections add 'aws_default' \
-  --conn-type 'aws' \
-  --conn-login 'minioadmin' \
-  --conn-password 'minioadmin' \
-  --conn-extra '{"endpoint_url": "http://minio:9000"}'
+- As conexões `aws_default` (MinIO) e `postgres_default` (banco de origem) são definidas pelas variáveis de ambiente `AIRFLOW_CONN_AWS_DEFAULT` e `AIRFLOW_CONN_POSTGRES_DEFAULT` no `docker-compose.yml`.
+- A tabela `retail.user_purchase` é criada e populada pelo script `docker/source-db/initdb/01_user_purchase.sql`, executado pelo `docker-entrypoint-initdb.d` do Postgres de origem na primeira subida.
+- A DAG nasce ativa (`AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION=False`), então o scheduler dispara a execução do último intervalo assim que sobe.
 
-# Conexão com o Postgres de origem dos dados de compra
-docker-compose exec airflow-webserver airflow connections add 'postgres_default' \
-  --conn-type 'postgres' \
-  --conn-host 'postgres' \
-  --conn-schema 'airflow' \
-  --conn-login 'airflow' \
-  --conn-password 'airflow' \
-  --conn-port 5432
-```
+### 4. Acompanhar a DAG
 
-> A task `user_purchase_to_s3` espera encontrar a tabela `retail.user_purchase`. Como o `docker-compose.yml` só provisiona o Postgres de metadados do Airflow, ela precisa ser criada manualmente, por exemplo:
-> ```sql
-> CREATE SCHEMA IF NOT EXISTS retail;
->
-> CREATE TABLE retail.user_purchase (
->     invoice_number VARCHAR,
->     stock_code     VARCHAR,
->     detail         VARCHAR,
->     quantity       INTEGER,
->     invoice_date   DATE,
->     unit_price     NUMERIC,
->     customer_id    INTEGER,
->     country        VARCHAR
-> );
->
-> INSERT INTO retail.user_purchase VALUES
->     ('INV001', 'STK1', 'Product A', 2, '2023-10-01', 15.50, 1, 'Brazil'),
->     ('INV002', 'STK2', 'Product B', 1, '2023-10-02', 25.00, 2, 'USA'),
->     ('INV003', 'STK3', 'Product C', 4, '2023-10-03', 10.00, 3, 'Canada'),
->     ('INV004', 'STK1', 'Product A', 1, '2023-10-04', 15.50, 1, 'Brazil');
-> ```
-
-### 4. Ativar e disparar a DAG
+Abra http://localhost:8080, entre com `airflow` / `airflow` e acompanhe a `user_analytics_dag` no grid. Para disparar uma nova execução:
 
 ```bash
-docker-compose exec airflow-webserver airflow dags unpause user_analytics_dag
-docker-compose exec airflow-webserver airflow dags trigger user_analytics_dag
+docker compose exec airflow-scheduler airflow dags trigger user_analytics_dag
 ```
-
-Ou, pela UI: ative o toggle da DAG `user_analytics_dag` e clique em **Trigger DAG**.
 
 ### 5. Encerrar o ambiente
 
 ```bash
 make down
-# equivale a: docker-compose down -v
+# equivale a: docker compose down -v
 ```
 
 > ⚠️ O `-v` remove os volumes — os dados do Postgres e do MinIO são apagados.
@@ -171,7 +140,7 @@ make down
 | `get_user_purchase_to_warehouse` | `PythonOperator` | *(placeholder)* Simula o download da pasta `raw/user_purchase` do MinIO para o ambiente local |
 | `get_user_behaviour_metric` | `PythonOperator` | Usa DuckDB para unir compras e reviews e calcular métricas por cliente em `behaviour_metrics.csv` |
 | `check_data_quality` | `PythonOperator` | Garante que `behaviour_metrics.csv` não está vazio e sem `customer_id` nulo |
-| `generate_dashboard` | `BashOperator` | Renderiza `dashboard.qmd` com Quarto |
+| `generate_dashboard` | `PythonOperator` | Renderiza `dashboard.qmd` com Quarto e publica o HTML no MinIO |
 
 **Métricas calculadas por cliente:**
 - `amount_spent` — soma de `quantity × unit_price`
@@ -180,7 +149,11 @@ make down
 
 ## Dashboard
 
-`dashboard.qmd` lê `behaviour_metrics.csv` e gera um gráfico de barras (Plotly) do valor total gasto por cliente, colorido pelo número de reviews positivas. Após a execução da DAG, o HTML é gerado em `dags/dashboard.html`.
+`dashboard.qmd` lê `behaviour_metrics.csv` e gera um gráfico de barras (Plotly) do valor total gasto por cliente, colorido pelo número de reviews positivas. A task `generate_dashboard` renderiza o Quarto numa pasta temporária e publica o HTML em `s3://user-analytics/dashboard/dashboard.html`. Para baixá-lo:
+
+```bash
+make dashboard   # salva ./dashboard.html
+```
 
 ## Testes
 
@@ -195,11 +168,11 @@ make ci
 
 | Camada | Tecnologia |
 |---|---|
-| Orquestração | Apache Airflow 2.7.2 (LocalExecutor, Python 3.10) |
+| Orquestração | Apache Airflow 2.11 (LocalExecutor, Python 3.11) |
 | Data lake | MinIO (compatível com S3) |
 | Banco relacional | PostgreSQL 13 |
-| Processamento distribuído | PySpark 3.4.1 |
-| Transformação analítica | DuckDB |
+| Processamento distribuído | PySpark 3.5 |
+| Transformação analítica | DuckDB 1.2 |
 | Qualidade de dados | Pandas |
 | Visualização | Quarto CLI 1.3.450 + Plotly Express |
 | Testes | Pytest |

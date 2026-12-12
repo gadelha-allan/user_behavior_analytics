@@ -1,52 +1,87 @@
-version: '3.8'
+# As credenciais vêm do arquivo .env (copie de .env.example; o `make up` faz
+# isso automaticamente se ele ainda não existir).
 
 x-airflow-common:
   &airflow-common
   build: .
+  image: user-analytics-airflow:local
   environment:
-    - AIRFLOW__CORE__EXECUTOR=LocalExecutor
-    - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://airflow:airflow@postgres/airflow
-    - AIRFLOW__CORE__LOAD_EXAMPLES=False
+    &airflow-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${AIRFLOW_DB_USER:?defina no .env}:${AIRFLOW_DB_PASSWORD:?defina no .env}@airflow-db/${AIRFLOW_DB_NAME:?defina no .env}
+    AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+    # A DAG já nasce ativa: o scheduler dispara a execução sem passo manual.
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "False"
+    # Conexões criadas por variável de ambiente (não ficam no banco de metadados)
+    AIRFLOW_CONN_AWS_DEFAULT: >-
+      {"conn_type": "aws", "login": "${MINIO_ROOT_USER}", "password": "${MINIO_ROOT_PASSWORD}",
+       "extra": {"endpoint_url": "http://minio:9000", "region_name": "us-east-1"}}
+    AIRFLOW_CONN_POSTGRES_DEFAULT: postgres://${SOURCE_DB_USER}:${SOURCE_DB_PASSWORD}@source-db:5432/${SOURCE_DB_NAME}
+    # Lidas pelo job Spark, pela DAG e pelo dashboard (dags/user_analytics/storage.py)
+    S3_ENDPOINT: http://minio:9000
+    S3_ACCESS_KEY: ${MINIO_ROOT_USER:?defina no .env}
+    S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?defina no .env}
   volumes:
-    - ./dags:/opt/airflow/dags
-    - ./data:/opt/airflow/data
-    - ./plugins:/opt/airflow/plugins
+    - ./dags:/opt/airflow/dags:z
   depends_on:
-    postgres:
+    airflow-db:
       condition: service_healthy
+    source-db:
+      condition: service_healthy
+    minio:
+      condition: service_started
 
 services:
-  postgres:
-    image: postgres:13
+  # Banco de metadados do Airflow (uso interno do orquestrador)
+  airflow-db:
+    image: postgres:16
     environment:
-      - POSTGRES_USER=airflow
-      - POSTGRES_PASSWORD=airflow
-      - POSTGRES_DB=airflow
-    ports:
-      - "5432:5432"
+      POSTGRES_USER: ${AIRFLOW_DB_USER}
+      POSTGRES_PASSWORD: ${AIRFLOW_DB_PASSWORD}
+      POSTGRES_DB: ${AIRFLOW_DB_NAME}
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "airflow"]
+      test: ["CMD", "pg_isready", "-U", "${AIRFLOW_DB_USER}", "-d", "${AIRFLOW_DB_NAME}"]
       interval: 5s
-      retries: 5
+      retries: 10
 
+  # Banco transacional de origem com as compras dos clientes (schema retail)
+  source-db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: ${SOURCE_DB_USER:?defina no .env}
+      POSTGRES_PASSWORD: ${SOURCE_DB_PASSWORD:?defina no .env}
+      POSTGRES_DB: ${SOURCE_DB_NAME:?defina no .env}
+    ports:
+      - "${SOURCE_DB_PORT:-5433}:5432"
+    volumes:
+      - ./docker/source-db/initdb:/docker-entrypoint-initdb.d:ro,z
+      - ./dags/user_purchase.csv:/seed/user_purchase.csv:ro,z
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "${SOURCE_DB_USER}", "-d", "${SOURCE_DB_NAME}"]
+      interval: 5s
+      retries: 10
+
+  # A MinIO deixou de publicar a imagem minio/minio; pgsty/minio é o build
+  # comunitário do mesmo código-fonte (AGPL), mantido pelo projeto Pigsty.
   minio:
-    image: minio/minio
+    image: docker.io/pgsty/minio:RELEASE.2026-08-04T00-00-00Z
     ports:
       - "9000:9000"
       - "9001:9001"
     environment:
-      - MINIO_ROOT_USER=minioadmin
-      - MINIO_ROOT_PASSWORD=minioadmin
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?defina no .env}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?defina no .env}
     command: server /data --console-address ":9001"
 
   airflow-init:
     <<: *airflow-common
     command: version
     environment:
-      - _AIRFLOW_DB_UPGRADE=true
-      - _AIRFLOW_WWW_USER_CREATE=true
-      - _AIRFLOW_WWW_USER_USERNAME=airflow
-      - _AIRFLOW_WWW_USER_PASSWORD=airflow
+      <<: *airflow-env
+      _AIRFLOW_DB_MIGRATE: "true"
+      _AIRFLOW_WWW_USER_CREATE: "true"
+      _AIRFLOW_WWW_USER_USERNAME: ${AIRFLOW_ADMIN_USER:?defina no .env}
+      _AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:?defina no .env}
 
   airflow-webserver:
     <<: *airflow-common

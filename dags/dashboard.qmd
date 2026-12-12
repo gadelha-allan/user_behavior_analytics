@@ -1,6 +1,6 @@
 ---
 title: "Dashboard de Comportamento do Usuário"
-format: 
+format:
   html:
     embed-resources: true
 jupyter: python3
@@ -10,27 +10,29 @@ jupyter: python3
 
 Abaixo, extraímos os dados consolidados pela nossa pipeline (armazenados na camada Analytics do Data Lake) para visualizar o comportamento de compras dos nossos clientes em relação às suas avaliações de filmes.
 
-```{{python}}
+```{python}
 #| echo: false
-import pandas as pd
 import plotly.express as px
 
-storage_options = {
-    "key": "minioadmin",
-    "secret": "minioadmin",
-    "client_kwargs": {"endpoint_url": "http://minio:9000"}
-}
+from user_analytics.storage import duckdb_connection
 
-df = pd.read_csv(
-    's3://user-analytics/analytics/behaviour_metrics.csv',
-    storage_options=storage_options
-)
+con = duckdb_connection()
+
+df = con.execute(
+    "SELECT * FROM 's3://user-analytics/analytics/behaviour_metrics.csv'"
+).df()
 
 fig = px.bar(
-    df, 
-    x='customer_id', 
-    y='amount_spent', 
+    df,
+    x='customer_id',
+    y='amount_spent',
+    color='num_positive_reviews',
     title='Total Gasto por Cliente (Amount Spent)',
-    labels={'customer_id': 'ID do Cliente', 'amount_spent': 'Total Gasto'}
+    labels={
+        'customer_id': 'ID do Cliente',
+        'amount_spent': 'Total Gasto',
+        'num_positive_reviews': 'Reviews positivas',
+    }
 )
 fig.show()
+```
