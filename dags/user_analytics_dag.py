@@ -87,7 +87,7 @@ user_analytics_bucket = "user-analytics"
 with DAG(
     'user_analytics_dag',
     default_args=default_args,
-    schedule_interval='@daily',
+    schedule='@daily',
     catchup=False,
     max_active_runs=1,
     description='DAG to Pull user data and movie review data to analyze their behaviour'

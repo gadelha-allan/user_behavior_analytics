@@ -1,7 +1,7 @@
 # User Analytics Pipeline
 
-![Airflow](https://img.shields.io/badge/Apache%20Airflow-2.7.2-017CEE?logo=apacheairflow&logoColor=white)
-![Python](https://img.shields.io/badge/Python-3.10-3776AB?logo=python&logoColor=white)
+![Airflow](https://img.shields.io/badge/Apache%20Airflow-2.11-017CEE?logo=apacheairflow&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
 
 Pipeline de dados local que combina **Apache Airflow**, **Spark**, **DuckDB** e **MinIO** para cruzar o histórico de compras dos clientes com suas avaliações de filmes, gerando métricas de comportamento e um dashboard interativo em Quarto/Plotly.
@@ -195,11 +195,11 @@ make ci
 
 | Camada | Tecnologia |
 |---|---|
-| Orquestração | Apache Airflow 2.7.2 (LocalExecutor, Python 3.10) |
+| Orquestração | Apache Airflow 2.11 (LocalExecutor, Python 3.11) |
 | Data lake | MinIO (compatível com S3) |
 | Banco relacional | PostgreSQL 13 |
-| Processamento distribuído | PySpark 3.4.1 |
-| Transformação analítica | DuckDB |
+| Processamento distribuído | PySpark 3.5 |
+| Transformação analítica | DuckDB 1.2 |
 | Qualidade de dados | Pandas |
 | Visualização | Quarto CLI 1.3.450 + Plotly Express |
 | Testes | Pytest |
