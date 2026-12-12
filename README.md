@@ -61,7 +61,7 @@ Serviços orquestrados pelo `docker-compose.yml`:
 .
 ├── Dockerfile                      # Imagem do Airflow + Java (Spark) + Quarto CLI
 ├── docker-compose.yml              # Orquestra Postgres, MinIO e os serviços do Airflow
-├── Makefile                        # Atalhos: up, down, ci
+├── Makefile                        # Atalhos: up, down, dashboard, ci
 ├── requirements.txt                # Dependências Python da imagem do Airflow
 ├── .env.example                    # Credenciais de desenvolvimento (copiado para .env)
 ├── test_dag.py                     # Testes (pytest) de integridade da DAG
@@ -140,7 +140,7 @@ make down
 | `get_user_purchase_to_warehouse` | `PythonOperator` | *(placeholder)* Simula o download da pasta `raw/user_purchase` do MinIO para o ambiente local |
 | `get_user_behaviour_metric` | `PythonOperator` | Usa DuckDB para unir compras e reviews e calcular métricas por cliente em `behaviour_metrics.csv` |
 | `check_data_quality` | `PythonOperator` | Garante que `behaviour_metrics.csv` não está vazio e sem `customer_id` nulo |
-| `generate_dashboard` | `BashOperator` | Renderiza `dashboard.qmd` com Quarto |
+| `generate_dashboard` | `PythonOperator` | Renderiza `dashboard.qmd` com Quarto e publica o HTML no MinIO |
 
 **Métricas calculadas por cliente:**
 - `amount_spent` — soma de `quantity × unit_price`
@@ -149,7 +149,11 @@ make down
 
 ## Dashboard
 
-`dashboard.qmd` lê `behaviour_metrics.csv` e gera um gráfico de barras (Plotly) do valor total gasto por cliente, colorido pelo número de reviews positivas. Após a execução da DAG, o HTML é gerado em `dags/dashboard.html`.
+`dashboard.qmd` lê `behaviour_metrics.csv` e gera um gráfico de barras (Plotly) do valor total gasto por cliente, colorido pelo número de reviews positivas. A task `generate_dashboard` renderiza o Quarto numa pasta temporária e publica o HTML em `s3://user-analytics/dashboard/dashboard.html`. Para baixá-lo:
+
+```bash
+make dashboard   # salva ./dashboard.html
+```
 
 ## Testes
 

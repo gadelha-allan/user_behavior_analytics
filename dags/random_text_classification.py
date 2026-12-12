@@ -1,9 +1,9 @@
-import sys
 import random
+import sys
+
 from pyspark.sql import SparkSession
 from pyspark.sql.functions import udf
 from pyspark.sql.types import BooleanType
-
 from user_analytics.storage import s3_settings
 
 s3 = s3_settings()

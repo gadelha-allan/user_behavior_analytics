@@ -216,3 +216,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Saídas locais do pipeline
+dashboard.html
+logs/
