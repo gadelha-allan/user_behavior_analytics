@@ -49,11 +49,11 @@ Nenhum dataset é versionado: o serviço `data-prep` do compose baixa os arquivo
 flowchart LR
     A[create_s3_bucket] --> B[movie_review_to_s3]
     A --> C[user_purchase_to_s3]
+    A --> T[train_sentiment_model]
     B --> D[movie_classifier]
-    D --> E[get_movie_review_to_warehouse]
-    C --> F[get_user_purchase_to_warehouse]
-    E --> G[get_user_behaviour_metric]
-    F --> G
+    T --> D
+    D --> G[get_user_behaviour_metric]
+    C --> G
     G --> H[check_data_quality]
     H --> I[generate_dashboard]
 ```
@@ -153,8 +153,6 @@ make clean   # remove também o volume pipeline-data (próximo make up baixa de 
 | `user_purchase_to_s3` | `SqlToS3Operator` | Extrai `retail.user_purchase` do Postgres e grava em `raw/user_purchase/user_purchase.csv` |
 | `train_sentiment_model` | `BashOperator` | Treina o classificador de sentimento (Spark ML) no IMDB e salva modelo e métricas em `models/`; pula se o modelo já existir |
 | `movie_classifier` | `BashOperator` | Aplica o modelo às reviews dos clientes e grava `cid`, `positive_review` e `positive_probability` em Parquet em `clean/movie_review/` |
-| `get_movie_review_to_warehouse` | `PythonOperator` | *(placeholder)* Simula o download da pasta `clean/movie_review` do MinIO para o ambiente local |
-| `get_user_purchase_to_warehouse` | `PythonOperator` | *(placeholder)* Simula o download da pasta `raw/user_purchase` do MinIO para o ambiente local |
 | `get_user_behaviour_metric` | `PythonOperator` | Usa DuckDB para unir compras e reviews e calcular métricas por cliente em `behaviour_metrics.csv` |
 | `check_data_quality` | `PythonOperator` | Garante que `behaviour_metrics.csv` não está vazio e sem `customer_id` nulo |
 | `generate_dashboard` | `PythonOperator` | Renderiza `dashboard.qmd` com Quarto e publica o HTML no MinIO |
