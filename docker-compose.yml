@@ -3,9 +3,16 @@ x-airflow-common:
   build: .
   image: user-analytics-airflow:local
   environment:
-    - AIRFLOW__CORE__EXECUTOR=LocalExecutor
-    - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://airflow:airflow@airflow-db/airflow
-    - AIRFLOW__CORE__LOAD_EXAMPLES=False
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow-db/airflow
+    AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+    # A DAG já nasce ativa: o scheduler dispara a execução sem passo manual.
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "False"
+    # Conexões criadas por variável de ambiente (não ficam no banco de metadados)
+    AIRFLOW_CONN_AWS_DEFAULT: >-
+      {"conn_type": "aws", "login": "minioadmin", "password": "minioadmin",
+       "extra": {"endpoint_url": "http://minio:9000", "region_name": "us-east-1"}}
+    AIRFLOW_CONN_POSTGRES_DEFAULT: postgres://retail:retail@source-db:5432/retail
   volumes:
     - ./dags:/opt/airflow/dags:z
   depends_on:
@@ -58,11 +65,11 @@ services:
     <<: *airflow-common
     command: version
     environment:
-      - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://airflow:airflow@airflow-db/airflow
-      - _AIRFLOW_DB_MIGRATE=true
-      - _AIRFLOW_WWW_USER_CREATE=true
-      - _AIRFLOW_WWW_USER_USERNAME=airflow
-      - _AIRFLOW_WWW_USER_PASSWORD=airflow
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow-db/airflow
+      _AIRFLOW_DB_MIGRATE: "true"
+      _AIRFLOW_WWW_USER_CREATE: "true"
+      _AIRFLOW_WWW_USER_USERNAME: airflow
+      _AIRFLOW_WWW_USER_PASSWORD: airflow
 
   airflow-webserver:
     <<: *airflow-common

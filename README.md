@@ -99,38 +99,21 @@ Builda a imagem do Airflow (Java, Quarto CLI e dependências do `requirements.tx
 
 > Credenciais fixas no `docker-compose.yml`, adequadas apenas para desenvolvimento local.
 
-### 3. Configurar as conexões do Airflow
+### 3. Conexões, banco de origem e execução
 
-A DAG depende de duas conexões que não são criadas automaticamente:
+Nada disso exige passo manual:
 
-```bash
-# Conexão com o MinIO (usada pelos operadores S3)
-docker-compose exec airflow-webserver airflow connections add 'aws_default' \
-  --conn-type 'aws' \
-  --conn-login 'minioadmin' \
-  --conn-password 'minioadmin' \
-  --conn-extra '{"endpoint_url": "http://minio:9000"}'
+- As conexões `aws_default` (MinIO) e `postgres_default` (banco de origem) são definidas pelas variáveis de ambiente `AIRFLOW_CONN_AWS_DEFAULT` e `AIRFLOW_CONN_POSTGRES_DEFAULT` no `docker-compose.yml`.
+- A tabela `retail.user_purchase` é criada e populada pelo script `docker/source-db/initdb/01_user_purchase.sql`, executado pelo `docker-entrypoint-initdb.d` do Postgres de origem na primeira subida.
+- A DAG nasce ativa (`AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION=False`), então o scheduler dispara a execução do último intervalo assim que sobe.
 
-# Conexão com o Postgres de origem dos dados de compra
-docker-compose exec airflow-webserver airflow connections add 'postgres_default' \
-  --conn-type 'postgres' \
-  --conn-host 'source-db' \
-  --conn-schema 'retail' \
-  --conn-login 'retail' \
-  --conn-password 'retail' \
-  --conn-port 5432
-```
+### 4. Acompanhar a DAG
 
-> A tabela `retail.user_purchase` é criada e populada automaticamente pelo script `docker/source-db/initdb/01_user_purchase.sql`, executado pelo `docker-entrypoint-initdb.d` do Postgres de origem na primeira subida.
-
-### 4. Ativar e disparar a DAG
+Abra http://localhost:8080, entre com `airflow` / `airflow` e acompanhe a `user_analytics_dag` no grid. Para disparar uma nova execução:
 
 ```bash
-docker-compose exec airflow-webserver airflow dags unpause user_analytics_dag
-docker-compose exec airflow-webserver airflow dags trigger user_analytics_dag
+docker compose exec airflow-scheduler airflow dags trigger user_analytics_dag
 ```
-
-Ou, pela UI: ative o toggle da DAG `user_analytics_dag` e clique em **Trigger DAG**.
 
 ### 5. Encerrar o ambiente
 
