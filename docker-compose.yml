@@ -23,6 +23,7 @@ x-airflow-common:
     S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?defina no .env}
   volumes:
     - ./dags:/opt/airflow/dags:z
+    - pipeline-data:/opt/airflow/data:ro
   depends_on:
     airflow-db:
       condition: service_healthy
@@ -32,6 +33,17 @@ x-airflow-common:
       condition: service_started
 
 services:
+  # Baixa e prepara os datasets públicos (Online Retail e IMDB) no volume
+  # pipeline-data. Roda uma vez por `make up` e pula o que já foi baixado.
+  data-prep:
+    build: .
+    image: user-analytics-airflow:local
+    user: "0:0"
+    entrypoint: ["python", "/scripts/prepare_data.py", "/data"]
+    volumes:
+      - ./scripts:/scripts:ro,z
+      - pipeline-data:/data
+
   # Banco de metadados do Airflow (uso interno do orquestrador)
   airflow-db:
     image: postgres:16
@@ -55,7 +67,10 @@ services:
       - "${SOURCE_DB_PORT:-5433}:5432"
     volumes:
       - ./docker/source-db/initdb:/docker-entrypoint-initdb.d:ro,z
-      - ./dags/user_purchase.csv:/seed/user_purchase.csv:ro,z
+      - pipeline-data:/data:ro
+    depends_on:
+      data-prep:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "${SOURCE_DB_USER}", "-d", "${SOURCE_DB_NAME}"]
       interval: 5s
@@ -98,3 +113,6 @@ services:
     depends_on:
       airflow-init:
         condition: service_completed_successfully
+
+volumes:
+  pipeline-data:

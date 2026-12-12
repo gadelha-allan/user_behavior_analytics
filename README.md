@@ -9,11 +9,14 @@ Pipeline de dados local que combina **Apache Airflow**, **Spark**, **DuckDB** e 
 ## Sumário
 
 - [Visão Geral](#visão-geral)
+- [Dados](#dados)
 - [Arquitetura](#arquitetura)
 - [Estrutura do Projeto](#estrutura-do-projeto)
 - [Pré-requisitos](#pré-requisitos)
 - [Como Executar](#como-executar)
+- [Layout do data lake e idempotência](#layout-do-data-lake-e-idempotência)
 - [Descrição das Tasks da DAG](#descrição-das-tasks-da-dag)
+- [Classificador de sentimento](#classificador-de-sentimento)
 - [Dashboard](#dashboard)
 - [Testes](#testes)
 - [Stack Tecnológica](#stack-tecnológica)
@@ -23,11 +26,23 @@ Pipeline de dados local que combina **Apache Airflow**, **Spark**, **DuckDB** e 
 O projeto orquestra, via uma DAG diária do Airflow (`user_analytics_dag`), um fluxo que:
 
 1. Provisiona um bucket em um data lake compatível com S3 (MinIO);
-2. Ingere dados de duas fontes — um CSV local de reviews de filmes e uma tabela PostgreSQL de compras — na camada *raw* do bucket;
-3. Classifica cada review como positiva ou negativa através de um job PySpark;
+2. Ingere dados de duas fontes — um CSV de reviews de filmes e uma tabela PostgreSQL de compras — na camada *raw* do bucket;
+3. Treina um classificador de sentimento com Spark ML no dataset IMDB e o usa para classificar cada review como positiva ou negativa;
 4. Cruza compras e reviews com DuckDB para calcular, por cliente, o valor total gasto, o número de reviews positivas e o total de reviews;
 5. Valida a qualidade dos dados gerados;
 6. Renderiza um dashboard HTML (Quarto + Plotly) com o resultado.
+
+## Dados
+
+Nenhum dataset é versionado: o serviço `data-prep` do compose baixa os arquivos na primeira subida (cerca de 60 MB) e os guarda no volume `pipeline-data` (`scripts/prepare_data.py`).
+
+| Dataset | Origem | Uso |
+|---|---|---|
+| Online Retail | [UCI Machine Learning Repository](https://archive.ics.uci.edu/dataset/352/online+retail) | ~540 mil compras de um e-commerce do Reino Unido (dez/2010 a dez/2011), carregadas em `retail.user_purchase` no Postgres de origem |
+| IMDB Large Movie Review | [Maas et al., 2011](https://ai.stanford.edu/~amaas/data/sentiment/) (via Hugging Face) | 25 mil reviews rotuladas para treino e 25 mil para teste do classificador |
+| `movie_review.csv` | Gerado a partir do split de teste do IMDB | ~13 mil reviews dos clientes: cada um dos ~4,4 mil clientes recebe de 1 a 5 reviews sorteadas com semente fixa |
+
+> O dataset de compras não tem reviews, então o vínculo cliente → review é sintético. O texto das reviews e o volume de compras são reais.
 
 ## Arquitetura
 
@@ -35,11 +50,11 @@ O projeto orquestra, via uma DAG diária do Airflow (`user_analytics_dag`), um f
 flowchart LR
     A[create_s3_bucket] --> B[movie_review_to_s3]
     A --> C[user_purchase_to_s3]
+    A --> T[train_sentiment_model]
     B --> D[movie_classifier]
-    D --> E[get_movie_review_to_warehouse]
-    C --> F[get_user_purchase_to_warehouse]
-    E --> G[get_user_behaviour_metric]
-    F --> G
+    T --> D
+    D --> G[get_user_behaviour_metric]
+    C --> G
     G --> H[check_data_quality]
     H --> I[generate_dashboard]
 ```
@@ -54,6 +69,7 @@ Serviços orquestrados pelo `docker-compose.yml`:
 | `airflow-webserver` | build local (`Dockerfile`) | 8080 | Interface web do Airflow |
 | `airflow-scheduler` | build local (`Dockerfile`) | — | Agendador das DAGs |
 | `airflow-init` | build local (`Dockerfile`) | — | Inicialização do banco e do usuário do Airflow |
+| `data-prep` | build local (`Dockerfile`) | — | Baixa e prepara os datasets no volume `pipeline-data` |
 
 ## Estrutura do Projeto
 
@@ -66,12 +82,13 @@ Serviços orquestrados pelo `docker-compose.yml`:
 ├── .env.example                    # Credenciais de desenvolvimento (copiado para .env)
 ├── test_dag.py                     # Testes (pytest) de integridade da DAG
 ├── docker/source-db/initdb/        # Script que cria e popula retail.user_purchase
+├── scripts/prepare_data.py         # Download e preparo dos datasets (serviço data-prep)
 └── dags/
     ├── user_analytics_dag.py           # Definição da DAG principal
     ├── user_analytics/storage.py       # Configuração do data lake lida do ambiente
-    ├── random_text_classification.py   # Job PySpark de classificação (mock)
-    ├── movie_review.csv                # Dados de exemplo: reviews de filmes
-    ├── user_purchase.csv               # Dados de exemplo: compras dos clientes
+    ├── jobs/train_sentiment_model.py   # Treino e avaliação do classificador (Spark ML)
+    ├── jobs/classify_reviews.py        # Classificação das reviews dos clientes (Spark ML)
+    ├── user_analytics/spark.py         # SparkSession configurada para o MinIO (S3A)
     └── dashboard.qmd                   # Definição do dashboard (Quarto)
 ```
 
@@ -122,24 +139,44 @@ docker compose exec airflow-scheduler airflow dags trigger user_analytics_dag
 ### 5. Encerrar o ambiente
 
 ```bash
-make down
-# equivale a: docker compose down -v
+make down    # para os containers e mantém os datasets baixados
+make clean   # remove também o volume pipeline-data (próximo make up baixa de novo)
 ```
 
-> ⚠️ O `-v` remove os volumes — os dados do Postgres e do MinIO são apagados.
+> Os bancos e o MinIO não têm volume persistente: a cada subida o Postgres de origem é recarregado e o data lake recomeça vazio.
+
+## Layout do data lake e idempotência
+
+Cada execução grava numa partição própria, identificada pela data lógica (`{{ ds }}`) do Airflow:
+
+```
+s3://user-analytics/
+├── raw/user_purchase/dt=AAAA-MM-DD/user_purchase.csv          # snapshot do Postgres de origem
+├── raw/movie_review/dt=AAAA-MM-DD/movie_review.csv
+├── clean/movie_review/dt=AAAA-MM-DD/*.parquet                 # reviews classificadas
+├── analytics/behaviour_metrics/dt=AAAA-MM-DD/behaviour_metrics.csv
+├── dashboard/dt=AAAA-MM-DD/dashboard.html
+└── models/sentiment_lr/                                       # modelo (compartilhado entre execuções)
+```
+
+Reexecutar uma data sobrescreve apenas a partição dela, então a DAG é idempotente e aceita backfill:
+
+```bash
+docker compose exec airflow-scheduler \
+  airflow dags backfill -s 2026-12-01 -e 2026-12-03 user_analytics_dag
+```
 
 ## Descrição das Tasks da DAG
 
 | Task | Operador | O que faz |
 |---|---|---|
 | `create_s3_bucket` | `S3CreateBucketOperator` | Cria o bucket `user-analytics` no MinIO |
-| `movie_review_to_s3` | `LocalFilesystemToS3Operator` | Envia `movie_review.csv` para `raw/movie_review.csv` |
-| `user_purchase_to_s3` | `SqlToS3Operator` | Extrai `retail.user_purchase` do Postgres e grava em `raw/user_purchase/user_purchase.csv` |
-| `movie_classifier` | `BashOperator` | Roda `random_text_classification.py` (PySpark), classificando cada review e gravando Parquet em `clean_movie_review/` |
-| `get_movie_review_to_warehouse` | `PythonOperator` | *(placeholder)* Simula o download da pasta `clean/movie_review` do MinIO para o ambiente local |
-| `get_user_purchase_to_warehouse` | `PythonOperator` | *(placeholder)* Simula o download da pasta `raw/user_purchase` do MinIO para o ambiente local |
-| `get_user_behaviour_metric` | `PythonOperator` | Usa DuckDB para unir compras e reviews e calcular métricas por cliente em `behaviour_metrics.csv` |
-| `check_data_quality` | `PythonOperator` | Garante que `behaviour_metrics.csv` não está vazio e sem `customer_id` nulo |
+| `movie_review_to_s3` | `LocalFilesystemToS3Operator` | Envia o `movie_review.csv` do volume de dados para `raw/movie_review/dt={{ ds }}/` |
+| `user_purchase_to_s3` | `SqlToS3Operator` | Extrai `retail.user_purchase` do Postgres e grava em `raw/user_purchase/dt={{ ds }}/` |
+| `train_sentiment_model` | `BashOperator` | Treina o classificador de sentimento (Spark ML) no IMDB e salva modelo e métricas em `models/`; pula se o modelo já existir |
+| `movie_classifier` | `BashOperator` | Aplica o modelo às reviews dos clientes e grava `cid`, `positive_review` e `positive_probability` em Parquet em `clean/movie_review/dt={{ ds }}/` |
+| `get_user_behaviour_metric` | `PythonOperator` | Usa DuckDB para unir compras e reviews e calcular métricas por cliente em `analytics/behaviour_metrics/dt={{ ds }}/` |
+| `check_data_quality` | `PythonOperator` | Garante que as métricas da partição não estão vazias e sem `customer_id` nulo |
 | `generate_dashboard` | `PythonOperator` | Renderiza `dashboard.qmd` com Quarto e publica o HTML no MinIO |
 
 **Métricas calculadas por cliente:**
@@ -147,12 +184,36 @@ make down
 - `num_positive_reviews` — contagem de reviews classificadas como positivas
 - `num_reviews` — total de reviews do cliente
 
-## Dashboard
+## Classificador de sentimento
 
-`dashboard.qmd` lê `behaviour_metrics.csv` e gera um gráfico de barras (Plotly) do valor total gasto por cliente, colorido pelo número de reviews positivas. A task `generate_dashboard` renderiza o Quarto numa pasta temporária e publica o HTML em `s3://user-analytics/dashboard/dashboard.html`. Para baixá-lo:
+O job `train_sentiment_model.py` monta um `Pipeline` do Spark ML:
+
+```
+RegexTokenizer -> StopWordsRemover -> HashingTF (65.536 features) -> IDF -> LogisticRegression
+```
+
+Ele é treinado nas 25 mil reviews do split de treino do IMDB e avaliado nas 25 mil do split de teste:
+
+| Métrica (split de teste) | Valor |
+|---|---|
+| Acurácia | 0,848 |
+| F1 | 0,848 |
+| ROC AUC | 0,919 |
+
+O modelo fica em `s3://user-analytics/models/sentiment_lr` e as métricas em `models/sentiment_lr_metrics/`, além de aparecerem no log da task. O treino leva cerca de 2 minutos e só roda quando o modelo ainda não existe; para refazê-lo:
 
 ```bash
-make dashboard   # salva ./dashboard.html
+docker compose exec -e PYTHONPATH=/opt/airflow/dags airflow-scheduler \
+  python /opt/airflow/dags/jobs/train_sentiment_model.py --force
+```
+
+## Dashboard
+
+`dashboard.qmd` lê `behaviour_metrics.csv` e gera um gráfico de barras (Plotly) do valor total gasto por cliente, colorido pelo número de reviews positivas. A task `generate_dashboard` renderiza o Quarto numa pasta temporária e publica o HTML em `s3://user-analytics/dashboard/dt={{ ds }}/dashboard.html`. Para baixá-lo:
+
+```bash
+make dashboard                   # execução mais recente, salva ./dashboard.html
+make dashboard DS=2026-12-10     # execução de uma data específica
 ```
 
 ## Testes
@@ -171,7 +232,7 @@ make ci
 | Orquestração | Apache Airflow 2.11 (LocalExecutor, Python 3.11) |
 | Data lake | MinIO (compatível com S3) |
 | Banco relacional | PostgreSQL 13 |
-| Processamento distribuído | PySpark 3.5 |
+| Processamento distribuído e ML | PySpark 3.5 (Spark ML) |
 | Transformação analítica | DuckDB 1.2 |
 | Qualidade de dados | Pandas |
 | Visualização | Quarto CLI 1.3.450 + Plotly Express |
