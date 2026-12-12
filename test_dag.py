@@ -1,9 +1,9 @@
-import pytest
 from airflow.models import DagBag
+
 
 def test_dag_loaded():
 
-    dagbag = DagBag(dag_folder='.', include_examples=False)
+    dagbag = DagBag(dag_folder='dags', include_examples=False)
     
     assert len(dagbag.import_errors) == 0, f"Erros de importação: {dagbag.import_errors}"
     

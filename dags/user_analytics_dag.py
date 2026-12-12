@@ -1,28 +1,23 @@
+import os
+import shutil
+import subprocess
+import tempfile
 from datetime import datetime
+
 from airflow import DAG
-from airflow.providers.amazon.aws.operators.s3 import S3CreateBucketOperator
-from airflow.providers.amazon.aws.transfers.local_to_s3 import LocalFilesystemToS3Operator
-from airflow.providers.amazon.aws.transfers.sql_to_s3 import SqlToS3Operator
 from airflow.operators.bash import BashOperator
 from airflow.operators.python import PythonOperator
-import duckdb
+from airflow.providers.amazon.aws.hooks.s3 import S3Hook
+from airflow.providers.amazon.aws.operators.s3 import S3CreateBucketOperator
+from airflow.providers.amazon.aws.transfers.local_to_s3 import (
+    LocalFilesystemToS3Operator,
+)
+from airflow.providers.amazon.aws.transfers.sql_to_s3 import SqlToS3Operator
+from user_analytics.storage import duckdb_connection
 
 
 def create_user_behaviour_metric():
-    con = duckdb.connect()
-    
-    con.execute("INSTALL httpfs; LOAD httpfs;")
-    con.execute("""
-        CREATE SECRET (
-            TYPE S3,
-            KEY_ID 'minioadmin',
-            SECRET 'minioadmin',
-            REGION 'us-east-1',
-            ENDPOINT 'minio:9000',
-            URL_STYLE 'path',
-            USE_SSL false
-        );
-    """)
+    con = duckdb_connection()
 
     q = """
     COPY (
@@ -47,20 +42,7 @@ def create_user_behaviour_metric():
 
 
 def check_data_quality():
-    con = duckdb.connect()
-    
-    con.execute("INSTALL httpfs; LOAD httpfs;")
-    con.execute("""
-        CREATE SECRET (
-            TYPE S3,
-            KEY_ID 'minioadmin',
-            SECRET 'minioadmin',
-            REGION 'us-east-1',
-            ENDPOINT 'minio:9000',
-            URL_STYLE 'path',
-            USE_SSL false
-        );
-    """)
+    con = duckdb_connection()
     
     file_path = "s3://user-analytics/analytics/behaviour_metrics.csv"
     
@@ -75,6 +57,32 @@ def check_data_quality():
     print("Data Quality Aprovado via SQL! Dados prontos para o Dashboard.")
 
 
+DAGS_FOLDER = os.path.dirname(os.path.abspath(__file__))
+DASHBOARD_KEY = "dashboard/dashboard.html"
+
+
+def render_dashboard():
+    """Renderiza o dashboard.qmd numa pasta temporária e publica o HTML no S3.
+
+    A pasta dags/ é um bind mount somente leitura na prática (o usuário do
+    container não é o dono dos arquivos no host), então o Quarto trabalha
+    numa cópia do .qmd e o resultado vai para o data lake.
+    """
+    with tempfile.TemporaryDirectory() as workdir:
+        shutil.copy(os.path.join(DAGS_FOLDER, "dashboard.qmd"), workdir)
+        env = {**os.environ, "PYTHONPATH": DAGS_FOLDER}
+        subprocess.run(
+            ["quarto", "render", "dashboard.qmd"], cwd=workdir, env=env, check=True
+        )
+        S3Hook(aws_conn_id="aws_default").load_file(
+            filename=os.path.join(workdir, "dashboard.html"),
+            key=DASHBOARD_KEY,
+            bucket_name=user_analytics_bucket,
+            replace=True,
+        )
+    print(f"Dashboard publicado em s3://{user_analytics_bucket}/{DASHBOARD_KEY}")
+
+
 default_args = {
     'owner': 'airflow',
     'depends_on_past': False,
@@ -87,7 +95,7 @@ user_analytics_bucket = "user-analytics"
 with DAG(
     'user_analytics_dag',
     default_args=default_args,
-    schedule_interval='@daily',
+    schedule='@daily',
     catchup=False,
     max_active_runs=1,
     description='DAG to Pull user data and movie review data to analyze their behaviour'
@@ -116,6 +124,7 @@ with DAG(
         s3_bucket=user_analytics_bucket,
         s3_key="raw/user_purchase/user_purchase.csv",
         replace=True,
+        pd_kwargs={"index": False},
     )
     
     movie_classifier = BashOperator(
@@ -133,9 +142,9 @@ with DAG(
         python_callable=check_data_quality,
     )
     
-    generate_dashboard = BashOperator(
+    generate_dashboard = PythonOperator(
         task_id="generate_dashboard",
-        bash_command="cd /opt/airflow/dags && quarto render dashboard.qmd",
+        python_callable=render_dashboard,
     )
 
     create_s3_bucket >> [movie_review_to_s3, user_purchase_to_s3]
