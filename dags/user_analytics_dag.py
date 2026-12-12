@@ -5,24 +5,12 @@ from airflow.providers.amazon.aws.transfers.local_to_s3 import LocalFilesystemTo
 from airflow.providers.amazon.aws.transfers.sql_to_s3 import SqlToS3Operator
 from airflow.operators.bash import BashOperator
 from airflow.operators.python import PythonOperator
-import duckdb
+
+from user_analytics.storage import duckdb_connection
 
 
 def create_user_behaviour_metric():
-    con = duckdb.connect()
-    
-    con.execute("INSTALL httpfs; LOAD httpfs;")
-    con.execute("""
-        CREATE SECRET (
-            TYPE S3,
-            KEY_ID 'minioadmin',
-            SECRET 'minioadmin',
-            REGION 'us-east-1',
-            ENDPOINT 'minio:9000',
-            URL_STYLE 'path',
-            USE_SSL false
-        );
-    """)
+    con = duckdb_connection()
 
     q = """
     COPY (
@@ -47,20 +35,7 @@ def create_user_behaviour_metric():
 
 
 def check_data_quality():
-    con = duckdb.connect()
-    
-    con.execute("INSTALL httpfs; LOAD httpfs;")
-    con.execute("""
-        CREATE SECRET (
-            TYPE S3,
-            KEY_ID 'minioadmin',
-            SECRET 'minioadmin',
-            REGION 'us-east-1',
-            ENDPOINT 'minio:9000',
-            URL_STYLE 'path',
-            USE_SSL false
-        );
-    """)
+    con = duckdb_connection()
     
     file_path = "s3://user-analytics/analytics/behaviour_metrics.csv"
     

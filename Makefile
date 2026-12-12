@@ -1,6 +1,10 @@
 .PHONY: up down ci
 
-up:
+# Cria o .env a partir do exemplo na primeira execução
+.env:
+	cp .env.example .env
+
+up: .env
 	docker compose up -d --build
 
 down:

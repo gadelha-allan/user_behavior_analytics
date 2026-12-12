@@ -63,10 +63,12 @@ Serviços orquestrados pelo `docker-compose.yml`:
 ├── docker-compose.yml              # Orquestra Postgres, MinIO e os serviços do Airflow
 ├── Makefile                        # Atalhos: up, down, ci
 ├── requirements.txt                # Dependências Python da imagem do Airflow
+├── .env.example                    # Credenciais de desenvolvimento (copiado para .env)
 ├── test_dag.py                     # Testes (pytest) de integridade da DAG
 ├── docker/source-db/initdb/        # Script que cria e popula retail.user_purchase
 └── dags/
     ├── user_analytics_dag.py           # Definição da DAG principal
+    ├── user_analytics/storage.py       # Configuração do data lake lida do ambiente
     ├── random_text_classification.py   # Job PySpark de classificação (mock)
     ├── movie_review.csv                # Dados de exemplo: reviews de filmes
     ├── user_purchase.csv               # Dados de exemplo: compras dos clientes
@@ -88,6 +90,8 @@ make up
 # equivale a: docker compose up -d --build
 ```
 
+Na primeira execução, o `make up` copia `.env.example` para `.env`. É nesse arquivo que ficam todas as credenciais (bancos, MinIO, usuário do Airflow); o `.env` não é versionado. O `docker-compose.yml`, a DAG, o job Spark e o dashboard leem os valores de lá; o código usa as variáveis `S3_*` por meio de `dags/user_analytics/storage.py`.
+
 Builda a imagem do Airflow (Java, Quarto CLI e dependências do `requirements.txt`) e sobe os dois Postgres (metadados e origem), MinIO, webserver e scheduler.
 
 ### 2. Acessar as interfaces
@@ -97,7 +101,7 @@ Builda a imagem do Airflow (Java, Quarto CLI e dependências do `requirements.tx
 | Airflow | http://localhost:8080 | `airflow` | `airflow` |
 | Console MinIO | http://localhost:9001 | `minioadmin` | `minioadmin` |
 
-> Credenciais fixas no `docker-compose.yml`, adequadas apenas para desenvolvimento local.
+> Os valores acima são os padrões do `.env.example`, adequados apenas para desenvolvimento local. Para trocá-los, edite o `.env` antes do `make up`.
 
 ### 3. Conexões, banco de origem e execução
 

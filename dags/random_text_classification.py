@@ -4,13 +4,17 @@ from pyspark.sql import SparkSession
 from pyspark.sql.functions import udf
 from pyspark.sql.types import BooleanType
 
+from user_analytics.storage import s3_settings
+
+s3 = s3_settings()
+
 spark = SparkSession.builder \
     .appName("MovieReviewClassifier") \
     .master("local[*]") \
     .config("spark.jars.packages", "org.apache.hadoop:hadoop-aws:3.3.4,com.amazonaws:aws-java-sdk-bundle:1.12.262") \
-    .config("spark.hadoop.fs.s3a.endpoint", "http://minio:9000") \
-    .config("spark.hadoop.fs.s3a.access.key", "minioadmin") \
-    .config("spark.hadoop.fs.s3a.secret.key", "minioadmin") \
+    .config("spark.hadoop.fs.s3a.endpoint", s3.endpoint) \
+    .config("spark.hadoop.fs.s3a.access.key", s3.access_key) \
+    .config("spark.hadoop.fs.s3a.secret.key", s3.secret_key) \
     .config("spark.hadoop.fs.s3a.path.style.access", "true") \
     .config("spark.hadoop.fs.s3a.impl", "org.apache.hadoop.fs.s3a.S3AFileSystem") \
     .getOrCreate()

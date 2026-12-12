@@ -12,22 +12,11 @@ Abaixo, extraímos os dados consolidados pela nossa pipeline (armazenados na cam
 
 ```{python}
 #| echo: false
-import duckdb
 import plotly.express as px
 
-con = duckdb.connect()
-con.execute("INSTALL httpfs; LOAD httpfs;")
-con.execute("""
-    CREATE SECRET (
-        TYPE S3,
-        KEY_ID 'minioadmin',
-        SECRET 'minioadmin',
-        REGION 'us-east-1',
-        ENDPOINT 'minio:9000',
-        URL_STYLE 'path',
-        USE_SSL false
-    );
-""")
+from user_analytics.storage import duckdb_connection
+
+con = duckdb_connection()
 
 df = con.execute(
     "SELECT * FROM 's3://user-analytics/analytics/behaviour_metrics.csv'"
