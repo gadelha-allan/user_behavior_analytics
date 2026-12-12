@@ -106,7 +106,9 @@ def prepare_movie_reviews(path: Path, purchases: pd.DataFrame, imdb_test: Path) 
 def main() -> None:
     purchases = prepare_user_purchase(DATA_DIR / "seed" / "user_purchase.csv")
     prepare_imdb(DATA_DIR / "imdb")
-    prepare_movie_reviews(DATA_DIR / "movie_review.csv", purchases, DATA_DIR / "imdb" / "test.parquet")
+    prepare_movie_reviews(
+        DATA_DIR / "movie_review.csv", purchases, DATA_DIR / "imdb" / "test.parquet"
+    )
 
 
 if __name__ == "__main__":

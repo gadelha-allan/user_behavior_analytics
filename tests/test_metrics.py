@@ -48,7 +48,11 @@ def test_write_grava_csv_com_cabecalho(con, purchases_path, reviews_path, tmp_pa
         rows = list(csv.DictReader(file))
     assert list(rows[0]) == ["customer_id", "amount_spent", "num_positive_reviews", "num_reviews"]
     assert [
-        (int(r["customer_id"]), float(r["amount_spent"]), int(r["num_positive_reviews"]),
-         int(r["num_reviews"]))
+        (
+            int(r["customer_id"]),
+            float(r["amount_spent"]),
+            int(r["num_positive_reviews"]),
+            int(r["num_reviews"]),
+        )
         for r in rows
     ] == EXPECTED

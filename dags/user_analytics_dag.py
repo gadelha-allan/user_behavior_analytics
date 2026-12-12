@@ -13,6 +13,7 @@ from airflow.providers.amazon.aws.transfers.local_to_s3 import (
     LocalFilesystemToS3Operator,
 )
 from airflow.providers.amazon.aws.transfers.sql_to_s3 import SqlToS3Operator
+
 from user_analytics.metrics import check_metrics_quality, write_behaviour_metrics
 from user_analytics.storage import duckdb_connection
 
@@ -75,25 +76,22 @@ def render_dashboard(ds: str):
 
 
 default_args = {
-    'owner': 'airflow',
-    'depends_on_past': False,
-    'start_date': datetime(2023, 1, 1),
-    'retries': 1,
+    "owner": "airflow",
+    "depends_on_past": False,
+    "start_date": datetime(2023, 1, 1),
+    "retries": 1,
 }
 
 with DAG(
-    'user_analytics_dag',
+    "user_analytics_dag",
     default_args=default_args,
-    schedule='@daily',
+    schedule="@daily",
     catchup=False,
     max_active_runs=1,
-    description='Cruza compras e reviews de clientes e gera métricas de comportamento',
+    description="Cruza compras e reviews de clientes e gera métricas de comportamento",
 ) as dag:
-
     create_s3_bucket = S3CreateBucketOperator(
-        task_id="create_s3_bucket",
-        bucket_name=BUCKET,
-        aws_conn_id="aws_default"
+        task_id="create_s3_bucket", bucket_name=BUCKET, aws_conn_id="aws_default"
     )
 
     movie_review_to_s3 = LocalFilesystemToS3Operator(
@@ -115,7 +113,7 @@ with DAG(
         replace=True,
         pd_kwargs={"index": False},
     )
-    
+
     train_sentiment_model = BashOperator(
         task_id="train_sentiment_model",
         bash_command=f"python {DAGS_FOLDER}/jobs/train_sentiment_model.py",
@@ -135,13 +133,13 @@ with DAG(
         python_callable=create_user_behaviour_metric,
         op_kwargs={"ds": "{{ ds }}"},
     )
-        
+
     check_quality = PythonOperator(
         task_id="check_data_quality",
         python_callable=check_data_quality,
         op_kwargs={"ds": "{{ ds }}"},
     )
-    
+
     generate_dashboard = PythonOperator(
         task_id="generate_dashboard",
         python_callable=render_dashboard,
@@ -151,4 +149,5 @@ with DAG(
     create_s3_bucket >> [movie_review_to_s3, user_purchase_to_s3]
     create_s3_bucket >> train_sentiment_model
     [movie_review_to_s3, train_sentiment_model] >> movie_classifier
-    [movie_classifier, user_purchase_to_s3] >> get_user_behaviour_metric >> check_quality >> generate_dashboard
+    [movie_classifier, user_purchase_to_s3] >> get_user_behaviour_metric
+    get_user_behaviour_metric >> check_quality >> generate_dashboard

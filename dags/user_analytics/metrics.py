@@ -67,9 +67,9 @@ def check_metrics_quality(con: duckdb.DuckDBPyConnection, metrics_path: str) -> 
     if row_count == 0:
         raise DataQualityError(f"Arquivo de métricas vazio: {metrics_path}")
 
-    null_count = con.execute(
-        f"SELECT count(*) FROM {source} WHERE customer_id IS NULL"
-    ).fetchone()[0]
+    null_count = con.execute(f"SELECT count(*) FROM {source} WHERE customer_id IS NULL").fetchone()[
+        0
+    ]
     if null_count > 0:
         raise DataQualityError(f"{null_count} linha(s) com customer_id nulo em {metrics_path}")
 
