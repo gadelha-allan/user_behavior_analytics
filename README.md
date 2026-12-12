@@ -48,7 +48,8 @@ Serviços orquestrados pelo `docker-compose.yml`:
 
 | Serviço | Imagem | Porta | Função |
 |---|---|---|---|
-| `postgres` | postgres:13 | 5432 | Metadados do Airflow (também usado como origem dos dados de compra) |
+| `airflow-db` | postgres:16 | — | Banco de metadados do Airflow |
+| `source-db` | postgres:16 | 5433 | Banco de origem com as compras (`retail.user_purchase`), populado automaticamente na primeira subida |
 | `minio` | minio/minio | 9000 / 9001 | Data lake compatível com S3 (API / Console) |
 | `airflow-webserver` | build local (`Dockerfile`) | 8080 | Interface web do Airflow |
 | `airflow-scheduler` | build local (`Dockerfile`) | — | Agendador das DAGs |
@@ -63,6 +64,7 @@ Serviços orquestrados pelo `docker-compose.yml`:
 ├── Makefile                        # Atalhos: up, down, ci
 ├── requirements.txt                # Dependências Python da imagem do Airflow
 ├── test_dag.py                     # Testes (pytest) de integridade da DAG
+├── docker/source-db/initdb/        # Script que cria e popula retail.user_purchase
 └── dags/
     ├── user_analytics_dag.py           # Definição da DAG principal
     ├── random_text_classification.py   # Job PySpark de classificação (mock)
@@ -83,10 +85,10 @@ Serviços orquestrados pelo `docker-compose.yml`:
 
 ```bash
 make up
-# equivale a: docker-compose up -d --build
+# equivale a: docker compose up -d --build
 ```
 
-Builda a imagem do Airflow (Java, Quarto CLI e dependências do `requirements.txt`) e sobe Postgres, MinIO, webserver e scheduler.
+Builda a imagem do Airflow (Java, Quarto CLI e dependências do `requirements.txt`) e sobe os dois Postgres (metadados e origem), MinIO, webserver e scheduler.
 
 ### 2. Acessar as interfaces
 
@@ -112,34 +114,14 @@ docker-compose exec airflow-webserver airflow connections add 'aws_default' \
 # Conexão com o Postgres de origem dos dados de compra
 docker-compose exec airflow-webserver airflow connections add 'postgres_default' \
   --conn-type 'postgres' \
-  --conn-host 'postgres' \
-  --conn-schema 'airflow' \
-  --conn-login 'airflow' \
-  --conn-password 'airflow' \
+  --conn-host 'source-db' \
+  --conn-schema 'retail' \
+  --conn-login 'retail' \
+  --conn-password 'retail' \
   --conn-port 5432
 ```
 
-> A task `user_purchase_to_s3` espera encontrar a tabela `retail.user_purchase`. Como o `docker-compose.yml` só provisiona o Postgres de metadados do Airflow, ela precisa ser criada manualmente, por exemplo:
-> ```sql
-> CREATE SCHEMA IF NOT EXISTS retail;
->
-> CREATE TABLE retail.user_purchase (
->     invoice_number VARCHAR,
->     stock_code     VARCHAR,
->     detail         VARCHAR,
->     quantity       INTEGER,
->     invoice_date   DATE,
->     unit_price     NUMERIC,
->     customer_id    INTEGER,
->     country        VARCHAR
-> );
->
-> INSERT INTO retail.user_purchase VALUES
->     ('INV001', 'STK1', 'Product A', 2, '2023-10-01', 15.50, 1, 'Brazil'),
->     ('INV002', 'STK2', 'Product B', 1, '2023-10-02', 25.00, 2, 'USA'),
->     ('INV003', 'STK3', 'Product C', 4, '2023-10-03', 10.00, 3, 'Canada'),
->     ('INV004', 'STK1', 'Product A', 1, '2023-10-04', 15.50, 1, 'Brazil');
-> ```
+> A tabela `retail.user_purchase` é criada e populada automaticamente pelo script `docker/source-db/initdb/01_user_purchase.sql`, executado pelo `docker-entrypoint-initdb.d` do Postgres de origem na primeira subida.
 
 ### 4. Ativar e disparar a DAG
 
@@ -154,7 +136,7 @@ Ou, pela UI: ative o toggle da DAG `user_analytics_dag` e clique em **Trigger DA
 
 ```bash
 make down
-# equivale a: docker-compose down -v
+# equivale a: docker compose down -v
 ```
 
 > ⚠️ O `-v` remove os volumes — os dados do Postgres e do MinIO são apagados.

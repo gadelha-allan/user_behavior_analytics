@@ -1,33 +1,48 @@
-version: '3.8'
-
 x-airflow-common:
   &airflow-common
   build: .
+  image: user-analytics-airflow:local
   environment:
     - AIRFLOW__CORE__EXECUTOR=LocalExecutor
-    - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://airflow:airflow@postgres/airflow
+    - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://airflow:airflow@airflow-db/airflow
     - AIRFLOW__CORE__LOAD_EXAMPLES=False
   volumes:
-    - ./dags:/opt/airflow/dags
-    - ./data:/opt/airflow/data
-    - ./plugins:/opt/airflow/plugins
+    - ./dags:/opt/airflow/dags:z
   depends_on:
-    postgres:
+    airflow-db:
+      condition: service_healthy
+    source-db:
       condition: service_healthy
 
 services:
-  postgres:
-    image: postgres:13
+  # Banco de metadados do Airflow (uso interno do orquestrador)
+  airflow-db:
+    image: postgres:16
     environment:
       - POSTGRES_USER=airflow
       - POSTGRES_PASSWORD=airflow
       - POSTGRES_DB=airflow
-    ports:
-      - "5432:5432"
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "airflow"]
       interval: 5s
-      retries: 5
+      retries: 10
+
+  # Banco transacional de origem com as compras dos clientes (schema retail)
+  source-db:
+    image: postgres:16
+    environment:
+      - POSTGRES_USER=retail
+      - POSTGRES_PASSWORD=retail
+      - POSTGRES_DB=retail
+    ports:
+      - "5433:5432"
+    volumes:
+      - ./docker/source-db/initdb:/docker-entrypoint-initdb.d:ro,z
+      - ./dags/user_purchase.csv:/seed/user_purchase.csv:ro,z
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "retail", "-d", "retail"]
+      interval: 5s
+      retries: 10
 
   minio:
     image: minio/minio
@@ -43,7 +58,8 @@ services:
     <<: *airflow-common
     command: version
     environment:
-      - _AIRFLOW_DB_UPGRADE=true
+      - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://airflow:airflow@airflow-db/airflow
+      - _AIRFLOW_DB_MIGRATE=true
       - _AIRFLOW_WWW_USER_CREATE=true
       - _AIRFLOW_WWW_USER_USERNAME=airflow
       - _AIRFLOW_WWW_USER_PASSWORD=airflow
