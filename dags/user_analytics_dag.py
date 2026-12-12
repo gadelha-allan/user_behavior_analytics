@@ -109,7 +109,7 @@ with DAG(
 
     movie_review_to_s3 = LocalFilesystemToS3Operator(
         task_id="movie_review_to_s3",
-        filename="/opt/airflow/dags/movie_review.csv",
+        filename="/opt/airflow/data/movie_review.csv",
         dest_key="raw/movie_review.csv",
         dest_bucket=user_analytics_bucket,
         aws_conn_id="aws_default",

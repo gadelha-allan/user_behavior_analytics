@@ -9,6 +9,7 @@ Pipeline de dados local que combina **Apache Airflow**, **Spark**, **DuckDB** e 
 ## Sumário
 
 - [Visão Geral](#visão-geral)
+- [Dados](#dados)
 - [Arquitetura](#arquitetura)
 - [Estrutura do Projeto](#estrutura-do-projeto)
 - [Pré-requisitos](#pré-requisitos)
@@ -23,11 +24,23 @@ Pipeline de dados local que combina **Apache Airflow**, **Spark**, **DuckDB** e 
 O projeto orquestra, via uma DAG diária do Airflow (`user_analytics_dag`), um fluxo que:
 
 1. Provisiona um bucket em um data lake compatível com S3 (MinIO);
-2. Ingere dados de duas fontes — um CSV local de reviews de filmes e uma tabela PostgreSQL de compras — na camada *raw* do bucket;
+2. Ingere dados de duas fontes — um CSV de reviews de filmes e uma tabela PostgreSQL de compras — na camada *raw* do bucket;
 3. Classifica cada review como positiva ou negativa através de um job PySpark;
 4. Cruza compras e reviews com DuckDB para calcular, por cliente, o valor total gasto, o número de reviews positivas e o total de reviews;
 5. Valida a qualidade dos dados gerados;
 6. Renderiza um dashboard HTML (Quarto + Plotly) com o resultado.
+
+## Dados
+
+Nenhum dataset é versionado: o serviço `data-prep` do compose baixa os arquivos na primeira subida (cerca de 60 MB) e os guarda no volume `pipeline-data` (`scripts/prepare_data.py`).
+
+| Dataset | Origem | Uso |
+|---|---|---|
+| Online Retail | [UCI Machine Learning Repository](https://archive.ics.uci.edu/dataset/352/online+retail) | ~540 mil compras de um e-commerce do Reino Unido (dez/2010 a dez/2011), carregadas em `retail.user_purchase` no Postgres de origem |
+| IMDB Large Movie Review | [Maas et al., 2011](https://ai.stanford.edu/~amaas/data/sentiment/) (via Hugging Face) | 25 mil reviews rotuladas para treino e 25 mil para teste do classificador |
+| `movie_review.csv` | Gerado a partir do split de teste do IMDB | ~13 mil reviews dos clientes: cada um dos ~4,4 mil clientes recebe de 1 a 5 reviews sorteadas com semente fixa |
+
+> O dataset de compras não tem reviews, então o vínculo cliente → review é sintético. O texto das reviews e o volume de compras são reais.
 
 ## Arquitetura
 
@@ -54,6 +67,7 @@ Serviços orquestrados pelo `docker-compose.yml`:
 | `airflow-webserver` | build local (`Dockerfile`) | 8080 | Interface web do Airflow |
 | `airflow-scheduler` | build local (`Dockerfile`) | — | Agendador das DAGs |
 | `airflow-init` | build local (`Dockerfile`) | — | Inicialização do banco e do usuário do Airflow |
+| `data-prep` | build local (`Dockerfile`) | — | Baixa e prepara os datasets no volume `pipeline-data` |
 
 ## Estrutura do Projeto
 
@@ -66,12 +80,11 @@ Serviços orquestrados pelo `docker-compose.yml`:
 ├── .env.example                    # Credenciais de desenvolvimento (copiado para .env)
 ├── test_dag.py                     # Testes (pytest) de integridade da DAG
 ├── docker/source-db/initdb/        # Script que cria e popula retail.user_purchase
+├── scripts/prepare_data.py         # Download e preparo dos datasets (serviço data-prep)
 └── dags/
     ├── user_analytics_dag.py           # Definição da DAG principal
     ├── user_analytics/storage.py       # Configuração do data lake lida do ambiente
     ├── random_text_classification.py   # Job PySpark de classificação (mock)
-    ├── movie_review.csv                # Dados de exemplo: reviews de filmes
-    ├── user_purchase.csv               # Dados de exemplo: compras dos clientes
     └── dashboard.qmd                   # Definição do dashboard (Quarto)
 ```
 
@@ -122,18 +135,18 @@ docker compose exec airflow-scheduler airflow dags trigger user_analytics_dag
 ### 5. Encerrar o ambiente
 
 ```bash
-make down
-# equivale a: docker compose down -v
+make down    # para os containers e mantém os datasets baixados
+make clean   # remove também o volume pipeline-data (próximo make up baixa de novo)
 ```
 
-> ⚠️ O `-v` remove os volumes — os dados do Postgres e do MinIO são apagados.
+> Os bancos e o MinIO não têm volume persistente: a cada subida o Postgres de origem é recarregado e o data lake recomeça vazio.
 
 ## Descrição das Tasks da DAG
 
 | Task | Operador | O que faz |
 |---|---|---|
 | `create_s3_bucket` | `S3CreateBucketOperator` | Cria o bucket `user-analytics` no MinIO |
-| `movie_review_to_s3` | `LocalFilesystemToS3Operator` | Envia `movie_review.csv` para `raw/movie_review.csv` |
+| `movie_review_to_s3` | `LocalFilesystemToS3Operator` | Envia o `movie_review.csv` do volume de dados para `raw/movie_review.csv` |
 | `user_purchase_to_s3` | `SqlToS3Operator` | Extrai `retail.user_purchase` do Postgres e grava em `raw/user_purchase/user_purchase.csv` |
 | `movie_classifier` | `BashOperator` | Roda `random_text_classification.py` (PySpark), classificando cada review e gravando Parquet em `clean_movie_review/` |
 | `get_movie_review_to_warehouse` | `PythonOperator` | *(placeholder)* Simula o download da pasta `clean/movie_review` do MinIO para o ambiente local |
