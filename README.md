@@ -6,6 +6,8 @@
 
 Pipeline de dados local que combina **Apache Airflow**, **Spark**, **DuckDB** e **MinIO** para cruzar o histórico de compras dos clientes com suas avaliações de filmes, gerando métricas de comportamento e um dashboard interativo em Quarto/Plotly.
 
+![DAG verde no Airflow](docs/images/airflow-grid.png)
+
 ## Sumário
 
 - [Visão Geral](#visão-geral)
@@ -84,6 +86,7 @@ Serviços orquestrados pelo `docker-compose.yml`:
 ├── requirements-dev.txt            # Dependências de lint e testes
 ├── tests/                          # Testes de métricas, qualidade e DagBag (+ fixtures)
 ├── .github/workflows/ci.yml        # CI: Ruff + pytest
+├── docs/images/                    # Prints do Airflow e do dashboard
 ├── docker/source-db/initdb/        # Script que cria e popula retail.user_purchase
 ├── scripts/prepare_data.py         # Download e preparo dos datasets (serviço data-prep)
 └── dags/
@@ -213,7 +216,13 @@ docker compose exec -e PYTHONPATH=/opt/airflow/dags airflow-scheduler \
 
 ## Dashboard
 
-`dashboard.qmd` lê `behaviour_metrics.csv` e gera um gráfico de barras (Plotly) do valor total gasto por cliente, colorido pelo número de reviews positivas. A task `generate_dashboard` renderiza o Quarto numa pasta temporária e publica o HTML em `s3://user-analytics/dashboard/dt={{ ds }}/dashboard.html`. Para baixá-lo:
+A task `generate_dashboard` renderiza o `dashboard.qmd` (Quarto + Plotly) numa pasta temporária e publica o HTML em `s3://user-analytics/dashboard/dt={{ ds }}/dashboard.html`. Ele mostra o resumo da partição, os 20 clientes que mais gastaram (coloridos pela fração de reviews positivas) e a mediana do gasto por faixa de reviews positivas.
+
+![Dashboard gerado pela DAG](docs/images/dashboard.png)
+
+Como o vínculo entre clientes e reviews é sintético (sorteado), o esperado é que o gasto não varie com o sentimento das reviews, e é isso que o último gráfico mostra: as medianas ficam entre £600 e £700 em todas as faixas.
+
+Para baixar o HTML:
 
 ```bash
 make dashboard                   # execução mais recente, salva ./dashboard.html
