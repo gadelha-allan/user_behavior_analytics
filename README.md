@@ -14,6 +14,7 @@ Pipeline de dados local que combina **Apache Airflow**, **Spark**, **DuckDB** e 
 - [Estrutura do Projeto](#estrutura-do-projeto)
 - [Pré-requisitos](#pré-requisitos)
 - [Como Executar](#como-executar)
+- [Layout do data lake e idempotência](#layout-do-data-lake-e-idempotência)
 - [Descrição das Tasks da DAG](#descrição-das-tasks-da-dag)
 - [Classificador de sentimento](#classificador-de-sentimento)
 - [Dashboard](#dashboard)
@@ -144,17 +145,38 @@ make clean   # remove também o volume pipeline-data (próximo make up baixa de 
 
 > Os bancos e o MinIO não têm volume persistente: a cada subida o Postgres de origem é recarregado e o data lake recomeça vazio.
 
+## Layout do data lake e idempotência
+
+Cada execução grava numa partição própria, identificada pela data lógica (`{{ ds }}`) do Airflow:
+
+```
+s3://user-analytics/
+├── raw/user_purchase/dt=AAAA-MM-DD/user_purchase.csv          # snapshot do Postgres de origem
+├── raw/movie_review/dt=AAAA-MM-DD/movie_review.csv
+├── clean/movie_review/dt=AAAA-MM-DD/*.parquet                 # reviews classificadas
+├── analytics/behaviour_metrics/dt=AAAA-MM-DD/behaviour_metrics.csv
+├── dashboard/dt=AAAA-MM-DD/dashboard.html
+└── models/sentiment_lr/                                       # modelo (compartilhado entre execuções)
+```
+
+Reexecutar uma data sobrescreve apenas a partição dela, então a DAG é idempotente e aceita backfill:
+
+```bash
+docker compose exec airflow-scheduler \
+  airflow dags backfill -s 2026-12-01 -e 2026-12-03 user_analytics_dag
+```
+
 ## Descrição das Tasks da DAG
 
 | Task | Operador | O que faz |
 |---|---|---|
 | `create_s3_bucket` | `S3CreateBucketOperator` | Cria o bucket `user-analytics` no MinIO |
-| `movie_review_to_s3` | `LocalFilesystemToS3Operator` | Envia o `movie_review.csv` do volume de dados para `raw/movie_review.csv` |
-| `user_purchase_to_s3` | `SqlToS3Operator` | Extrai `retail.user_purchase` do Postgres e grava em `raw/user_purchase/user_purchase.csv` |
+| `movie_review_to_s3` | `LocalFilesystemToS3Operator` | Envia o `movie_review.csv` do volume de dados para `raw/movie_review/dt={{ ds }}/` |
+| `user_purchase_to_s3` | `SqlToS3Operator` | Extrai `retail.user_purchase` do Postgres e grava em `raw/user_purchase/dt={{ ds }}/` |
 | `train_sentiment_model` | `BashOperator` | Treina o classificador de sentimento (Spark ML) no IMDB e salva modelo e métricas em `models/`; pula se o modelo já existir |
-| `movie_classifier` | `BashOperator` | Aplica o modelo às reviews dos clientes e grava `cid`, `positive_review` e `positive_probability` em Parquet em `clean/movie_review/` |
-| `get_user_behaviour_metric` | `PythonOperator` | Usa DuckDB para unir compras e reviews e calcular métricas por cliente em `behaviour_metrics.csv` |
-| `check_data_quality` | `PythonOperator` | Garante que `behaviour_metrics.csv` não está vazio e sem `customer_id` nulo |
+| `movie_classifier` | `BashOperator` | Aplica o modelo às reviews dos clientes e grava `cid`, `positive_review` e `positive_probability` em Parquet em `clean/movie_review/dt={{ ds }}/` |
+| `get_user_behaviour_metric` | `PythonOperator` | Usa DuckDB para unir compras e reviews e calcular métricas por cliente em `analytics/behaviour_metrics/dt={{ ds }}/` |
+| `check_data_quality` | `PythonOperator` | Garante que as métricas da partição não estão vazias e sem `customer_id` nulo |
 | `generate_dashboard` | `PythonOperator` | Renderiza `dashboard.qmd` com Quarto e publica o HTML no MinIO |
 
 **Métricas calculadas por cliente:**
@@ -187,10 +209,11 @@ docker compose exec -e PYTHONPATH=/opt/airflow/dags airflow-scheduler \
 
 ## Dashboard
 
-`dashboard.qmd` lê `behaviour_metrics.csv` e gera um gráfico de barras (Plotly) do valor total gasto por cliente, colorido pelo número de reviews positivas. A task `generate_dashboard` renderiza o Quarto numa pasta temporária e publica o HTML em `s3://user-analytics/dashboard/dashboard.html`. Para baixá-lo:
+`dashboard.qmd` lê `behaviour_metrics.csv` e gera um gráfico de barras (Plotly) do valor total gasto por cliente, colorido pelo número de reviews positivas. A task `generate_dashboard` renderiza o Quarto numa pasta temporária e publica o HTML em `s3://user-analytics/dashboard/dt={{ ds }}/dashboard.html`. Para baixá-lo:
 
 ```bash
-make dashboard   # salva ./dashboard.html
+make dashboard                   # execução mais recente, salva ./dashboard.html
+make dashboard DS=2026-12-10     # execução de uma data específica
 ```
 
 ## Testes

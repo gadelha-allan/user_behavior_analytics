@@ -21,7 +21,18 @@ ci:
 	pip install pytest
 	pytest test_dag.py
 
-# Baixa o último dashboard gerado pela DAG para ./dashboard.html
+# Baixa o dashboard da execução mais recente (ou de DS=AAAA-MM-DD) para ./dashboard.html
 dashboard:
-	docker compose exec -T airflow-scheduler python -c "from airflow.providers.amazon.aws.hooks.s3 import S3Hook; import sys; sys.stdout.write(S3Hook('aws_default').read_key('dashboard/dashboard.html', 'user-analytics'))" > dashboard.html
+	docker compose exec -T -e DS="$(DS)" -e AIRFLOW__LOGGING__LOGGING_LEVEL=ERROR airflow-scheduler python -c "$$DOWNLOAD_DASHBOARD" > dashboard.html
 	@echo "Dashboard salvo em dashboard.html"
+
+define DOWNLOAD_DASHBOARD
+import os, sys
+from airflow.providers.amazon.aws.hooks.s3 import S3Hook
+hook = S3Hook('aws_default')
+keys = hook.list_keys('user-analytics', prefix='dashboard/dt=') or []
+wanted = os.environ.get('DS')
+key = f'dashboard/dt={wanted}/dashboard.html' if wanted else max(keys)
+sys.stdout.write(hook.read_key(key, 'user-analytics'))
+endef
+export DOWNLOAD_DASHBOARD
