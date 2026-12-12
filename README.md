@@ -15,6 +15,7 @@ Pipeline de dados local que combina **Apache Airflow**, **Spark**, **DuckDB** e 
 - [Pré-requisitos](#pré-requisitos)
 - [Como Executar](#como-executar)
 - [Descrição das Tasks da DAG](#descrição-das-tasks-da-dag)
+- [Classificador de sentimento](#classificador-de-sentimento)
 - [Dashboard](#dashboard)
 - [Testes](#testes)
 - [Stack Tecnológica](#stack-tecnológica)
@@ -25,7 +26,7 @@ O projeto orquestra, via uma DAG diária do Airflow (`user_analytics_dag`), um f
 
 1. Provisiona um bucket em um data lake compatível com S3 (MinIO);
 2. Ingere dados de duas fontes — um CSV de reviews de filmes e uma tabela PostgreSQL de compras — na camada *raw* do bucket;
-3. Classifica cada review como positiva ou negativa através de um job PySpark;
+3. Treina um classificador de sentimento com Spark ML no dataset IMDB e o usa para classificar cada review como positiva ou negativa;
 4. Cruza compras e reviews com DuckDB para calcular, por cliente, o valor total gasto, o número de reviews positivas e o total de reviews;
 5. Valida a qualidade dos dados gerados;
 6. Renderiza um dashboard HTML (Quarto + Plotly) com o resultado.
@@ -84,7 +85,9 @@ Serviços orquestrados pelo `docker-compose.yml`:
 └── dags/
     ├── user_analytics_dag.py           # Definição da DAG principal
     ├── user_analytics/storage.py       # Configuração do data lake lida do ambiente
-    ├── random_text_classification.py   # Job PySpark de classificação (mock)
+    ├── jobs/train_sentiment_model.py   # Treino e avaliação do classificador (Spark ML)
+    ├── jobs/classify_reviews.py        # Classificação das reviews dos clientes (Spark ML)
+    ├── user_analytics/spark.py         # SparkSession configurada para o MinIO (S3A)
     └── dashboard.qmd                   # Definição do dashboard (Quarto)
 ```
 
@@ -148,7 +151,8 @@ make clean   # remove também o volume pipeline-data (próximo make up baixa de 
 | `create_s3_bucket` | `S3CreateBucketOperator` | Cria o bucket `user-analytics` no MinIO |
 | `movie_review_to_s3` | `LocalFilesystemToS3Operator` | Envia o `movie_review.csv` do volume de dados para `raw/movie_review.csv` |
 | `user_purchase_to_s3` | `SqlToS3Operator` | Extrai `retail.user_purchase` do Postgres e grava em `raw/user_purchase/user_purchase.csv` |
-| `movie_classifier` | `BashOperator` | Roda `random_text_classification.py` (PySpark), classificando cada review e gravando Parquet em `clean_movie_review/` |
+| `train_sentiment_model` | `BashOperator` | Treina o classificador de sentimento (Spark ML) no IMDB e salva modelo e métricas em `models/`; pula se o modelo já existir |
+| `movie_classifier` | `BashOperator` | Aplica o modelo às reviews dos clientes e grava `cid`, `positive_review` e `positive_probability` em Parquet em `clean/movie_review/` |
 | `get_movie_review_to_warehouse` | `PythonOperator` | *(placeholder)* Simula o download da pasta `clean/movie_review` do MinIO para o ambiente local |
 | `get_user_purchase_to_warehouse` | `PythonOperator` | *(placeholder)* Simula o download da pasta `raw/user_purchase` do MinIO para o ambiente local |
 | `get_user_behaviour_metric` | `PythonOperator` | Usa DuckDB para unir compras e reviews e calcular métricas por cliente em `behaviour_metrics.csv` |
@@ -159,6 +163,29 @@ make clean   # remove também o volume pipeline-data (próximo make up baixa de 
 - `amount_spent` — soma de `quantity × unit_price`
 - `num_positive_reviews` — contagem de reviews classificadas como positivas
 - `num_reviews` — total de reviews do cliente
+
+## Classificador de sentimento
+
+O job `train_sentiment_model.py` monta um `Pipeline` do Spark ML:
+
+```
+RegexTokenizer -> StopWordsRemover -> HashingTF (65.536 features) -> IDF -> LogisticRegression
+```
+
+Ele é treinado nas 25 mil reviews do split de treino do IMDB e avaliado nas 25 mil do split de teste:
+
+| Métrica (split de teste) | Valor |
+|---|---|
+| Acurácia | 0,848 |
+| F1 | 0,848 |
+| ROC AUC | 0,919 |
+
+O modelo fica em `s3://user-analytics/models/sentiment_lr` e as métricas em `models/sentiment_lr_metrics/`, além de aparecerem no log da task. O treino leva cerca de 2 minutos e só roda quando o modelo ainda não existe; para refazê-lo:
+
+```bash
+docker compose exec -e PYTHONPATH=/opt/airflow/dags airflow-scheduler \
+  python /opt/airflow/dags/jobs/train_sentiment_model.py --force
+```
 
 ## Dashboard
 
@@ -184,7 +211,7 @@ make ci
 | Orquestração | Apache Airflow 2.11 (LocalExecutor, Python 3.11) |
 | Data lake | MinIO (compatível com S3) |
 | Banco relacional | PostgreSQL 13 |
-| Processamento distribuído | PySpark 3.5 |
+| Processamento distribuído e ML | PySpark 3.5 (Spark ML) |
 | Transformação analítica | DuckDB 1.2 |
 | Qualidade de dados | Pandas |
 | Visualização | Quarto CLI 1.3.450 + Plotly Express |
