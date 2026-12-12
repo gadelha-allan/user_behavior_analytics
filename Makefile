@@ -16,10 +16,13 @@ down:
 clean:
 	docker compose down -v
 
+# Lint e testes (mesmos passos do .github/workflows/ci.yml). O teste do
+# DagBag é pulado se o Airflow não estiver instalado no ambiente.
 ci:
-	@echo "Executando testes locais..."
-	pip install pytest
-	pytest test_dag.py
+	pip install -r requirements-dev.txt duckdb==1.2.2
+	ruff check .
+	ruff format --check .
+	pytest
 
 # Baixa o dashboard da execução mais recente (ou de DS=AAAA-MM-DD) para ./dashboard.html
 dashboard:

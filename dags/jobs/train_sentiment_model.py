@@ -18,6 +18,7 @@ from pyspark.ml.evaluation import (
 )
 from pyspark.ml.feature import IDF, HashingTF, RegexTokenizer, StopWordsRemover
 from pyspark.sql import functions as F
+
 from user_analytics.spark import build_spark_session
 
 IMDB_DIR = "file:///opt/airflow/data/imdb"
@@ -71,7 +72,9 @@ def main() -> None:
         accuracy = MulticlassClassificationEvaluator(
             labelCol="label", metricName="accuracy"
         ).evaluate(predictions)
-        f1 = MulticlassClassificationEvaluator(labelCol="label", metricName="f1").evaluate(predictions)
+        f1 = MulticlassClassificationEvaluator(labelCol="label", metricName="f1").evaluate(
+            predictions
+        )
         auc = BinaryClassificationEvaluator(labelCol="label").evaluate(predictions)
         metrics = {
             "train_rows": train.count(),

@@ -6,6 +6,8 @@
 
 Pipeline de dados local que combina **Apache Airflow**, **Spark**, **DuckDB** e **MinIO** para cruzar o histórico de compras dos clientes com suas avaliações de filmes, gerando métricas de comportamento e um dashboard interativo em Quarto/Plotly.
 
+![DAG verde no Airflow](docs/images/airflow-grid.png)
+
 ## Sumário
 
 - [Visão Geral](#visão-geral)
@@ -77,15 +79,20 @@ Serviços orquestrados pelo `docker-compose.yml`:
 .
 ├── Dockerfile                      # Imagem do Airflow + Java (Spark) + Quarto CLI
 ├── docker-compose.yml              # Orquestra Postgres, MinIO e os serviços do Airflow
-├── Makefile                        # Atalhos: up, down, dashboard, ci
+├── Makefile                        # Atalhos: up, down, clean, dashboard, ci
 ├── requirements.txt                # Dependências Python da imagem do Airflow
 ├── .env.example                    # Credenciais de desenvolvimento (copiado para .env)
-├── test_dag.py                     # Testes (pytest) de integridade da DAG
+├── pyproject.toml                  # Configuração do pytest e do Ruff
+├── requirements-dev.txt            # Dependências de lint e testes
+├── tests/                          # Testes de métricas, qualidade e DagBag (+ fixtures)
+├── .github/workflows/ci.yml        # CI: Ruff + pytest
+├── docs/images/                    # Prints do Airflow e do dashboard
 ├── docker/source-db/initdb/        # Script que cria e popula retail.user_purchase
 ├── scripts/prepare_data.py         # Download e preparo dos datasets (serviço data-prep)
 └── dags/
     ├── user_analytics_dag.py           # Definição da DAG principal
     ├── user_analytics/storage.py       # Configuração do data lake lida do ambiente
+    ├── user_analytics/metrics.py       # SQL de métricas e checagem de qualidade (DuckDB)
     ├── jobs/train_sentiment_model.py   # Treino e avaliação do classificador (Spark ML)
     ├── jobs/classify_reviews.py        # Classificação das reviews dos clientes (Spark ML)
     ├── user_analytics/spark.py         # SparkSession configurada para o MinIO (S3A)
@@ -209,7 +216,13 @@ docker compose exec -e PYTHONPATH=/opt/airflow/dags airflow-scheduler \
 
 ## Dashboard
 
-`dashboard.qmd` lê `behaviour_metrics.csv` e gera um gráfico de barras (Plotly) do valor total gasto por cliente, colorido pelo número de reviews positivas. A task `generate_dashboard` renderiza o Quarto numa pasta temporária e publica o HTML em `s3://user-analytics/dashboard/dt={{ ds }}/dashboard.html`. Para baixá-lo:
+A task `generate_dashboard` renderiza o `dashboard.qmd` (Quarto + Plotly) numa pasta temporária e publica o HTML em `s3://user-analytics/dashboard/dt={{ ds }}/dashboard.html`. Ele mostra o resumo da partição, os 20 clientes que mais gastaram (coloridos pela fração de reviews positivas) e a mediana do gasto por faixa de reviews positivas.
+
+![Dashboard gerado pela DAG](docs/images/dashboard.png)
+
+Como o vínculo entre clientes e reviews é sintético (sorteado), o esperado é que o gasto não varie com o sentimento das reviews, e é isso que o último gráfico mostra: as medianas ficam entre £600 e £700 em todas as faixas.
+
+Para baixar o HTML:
 
 ```bash
 make dashboard                   # execução mais recente, salva ./dashboard.html
@@ -220,10 +233,16 @@ make dashboard DS=2026-12-10     # execução de uma data específica
 
 ```bash
 make ci
-# equivale a: pip install pytest && pytest test_dag.py
+# instala requirements-dev.txt e roda: ruff check, ruff format --check e pytest
 ```
 
-`test_dag.py` verifica que a DAG carrega sem erros de importação, que o `dag_id` é `user_analytics_dag`, que `catchup=False` e que `max_active_runs=1`. O alvo `ci` só instala o `pytest`, então o `apache-airflow` precisa já estar disponível no ambiente onde os testes rodam.
+| Arquivo | O que cobre |
+|---|---|
+| `tests/test_metrics.py` | Roda a SQL de métricas (`dags/user_analytics/metrics.py`) no DuckDB contra as fixtures de `tests/fixtures/` e compara com o resultado calculado à mão (cancelamentos, compras sem cliente, clientes sem review e o caso que multiplicaria o valor gasto se o join viesse antes da agregação) |
+| `tests/test_quality.py` | Checagem de qualidade: arquivo válido, arquivo vazio, só com cabeçalho e com `customer_id` nulo |
+| `tests/test_dag.py` | DagBag: a DAG carrega sem erros, `catchup=False`, `max_active_runs=1` e as dependências entre as tasks. Precisa do Airflow instalado; localmente é pulado se ele não existir |
+
+O workflow `.github/workflows/ci.yml` roda os mesmos passos em todo push na `main` e em todo pull request, com o Airflow 2.11 instalado pelas constraints oficiais, então o teste do DagBag sempre roda no CI.
 
 ## Stack Tecnológica
 
@@ -234,7 +253,7 @@ make ci
 | Banco relacional | PostgreSQL 13 |
 | Processamento distribuído e ML | PySpark 3.5 (Spark ML) |
 | Transformação analítica | DuckDB 1.2 |
-| Qualidade de dados | Pandas |
+| Qualidade de dados | DuckDB (SQL) |
 | Visualização | Quarto CLI 1.3.450 + Plotly Express |
-| Testes | Pytest |
+| Testes e CI | Pytest, Ruff, GitHub Actions |
 | Containerização | Docker / Docker Compose |

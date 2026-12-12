@@ -6,15 +6,13 @@ format:
 jupyter: python3
 ---
 
-## Análise de Gastos e Reviews
-
-Abaixo, extraímos os dados consolidados pela nossa pipeline (armazenados na camada Analytics do Data Lake) para visualizar o comportamento de compras dos nossos clientes em relação às suas avaliações de filmes.
-
 ```{python}
 #| echo: false
 import os
 
+import pandas as pd
 import plotly.express as px
+from IPython.display import Markdown
 
 from user_analytics.storage import duckdb_connection
 
@@ -25,18 +23,74 @@ con = duckdb_connection()
 df = con.execute(
     f"SELECT * FROM 's3://user-analytics/analytics/behaviour_metrics/dt={ds}/behaviour_metrics.csv'"
 ).df()
+df["positive_share"] = df["num_positive_reviews"] / df["num_reviews"]
 
-fig = px.bar(
-    df,
-    x='customer_id',
-    y='amount_spent',
-    color='num_positive_reviews',
-    title='Total Gasto por Cliente (Amount Spent)',
-    labels={
-        'customer_id': 'ID do Cliente',
-        'amount_spent': 'Total Gasto',
-        'num_positive_reviews': 'Reviews positivas',
-    }
+
+def br_int(value: float) -> str:
+    return f"{value:,.0f}".replace(",", ".")
+
+
+positive_rate = df.num_positive_reviews.sum() / df.num_reviews.sum()
+positive_pct = f"{positive_rate:.1%}".replace(".", ",")
+Markdown(
+    f"""
+Métricas por cliente geradas pela `user_analytics_dag` para a partição **{ds}**: compras do
+dataset Online Retail cruzadas com as reviews de filmes classificadas pelo modelo Spark ML.
+
+| Clientes | Total gasto | Reviews | Reviews positivas |
+|---:|---:|---:|---:|
+| {br_int(len(df))} | £ {br_int(df.amount_spent.sum())} | {br_int(df.num_reviews.sum())} | {positive_pct} |
+"""
 )
+```
+
+## Top 20 clientes por valor gasto
+
+```{python}
+#| echo: false
+top = df.nlargest(20, "amount_spent").sort_values("amount_spent")
+fig = px.bar(
+    top,
+    x="amount_spent",
+    y=top["customer_id"].astype(str),
+    orientation="h",
+    color="positive_share",
+    color_continuous_scale="RdYlGn",
+    range_color=(0, 1),
+    labels={
+        "amount_spent": "Total gasto (£)",
+        "y": "Cliente",
+        "positive_share": "Reviews positivas",
+    },
+)
+fig.update_layout(height=550, coloraxis_colorbar_tickformat=".0%")
+fig.show()
+```
+
+## Gasto por proporção de reviews positivas
+
+Clientes agrupados pela fração das suas reviews que o modelo classificou como positivas. O gráfico usa a mediana porque poucos clientes atacadistas concentram boa parte do faturamento.
+
+```{python}
+#| echo: false
+labels = ["0–25%", "25–50%", "50–75%", "75–100%"]
+df["faixa"] = pd.cut(df["positive_share"], bins=[-0.01, 0.25, 0.5, 0.75, 1.0], labels=labels)
+summary = (
+    df.groupby("faixa", observed=True)
+    .agg(clientes=("customer_id", "count"), mediana_gasto=("amount_spent", "median"))
+    .reset_index()
+)
+fig = px.bar(
+    summary,
+    x="faixa",
+    y="mediana_gasto",
+    text="clientes",
+    labels={
+        "faixa": "Reviews positivas do cliente",
+        "mediana_gasto": "Mediana do total gasto (£)",
+    },
+)
+fig.update_traces(texttemplate="%{text} clientes", textposition="outside")
+fig.update_layout(height=450)
 fig.show()
 ```

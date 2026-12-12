@@ -5,8 +5,7 @@ from pyspark.sql import SparkSession
 from user_analytics.storage import s3_settings
 
 HADOOP_AWS_PACKAGES = (
-    "org.apache.hadoop:hadoop-aws:3.3.4,"
-    "com.amazonaws:aws-java-sdk-bundle:1.12.262"
+    "org.apache.hadoop:hadoop-aws:3.3.4,com.amazonaws:aws-java-sdk-bundle:1.12.262"
 )
 
 

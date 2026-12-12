@@ -12,6 +12,7 @@ import argparse
 from pyspark.ml import PipelineModel
 from pyspark.ml.functions import vector_to_array
 from pyspark.sql import functions as F
+
 from user_analytics.spark import build_spark_session
 
 MODEL_PATH = "s3a://user-analytics/models/sentiment_lr"
