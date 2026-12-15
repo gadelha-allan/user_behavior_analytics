@@ -1,6 +1,6 @@
 # User Analytics Pipeline
 
-![Airflow](https://img.shields.io/badge/Apache%20Airflow-2.11-017CEE?logo=apacheairflow&logoColor=white)
+![Airflow](https://img.shields.io/badge/Apache%20Airflow-3.4-017CEE?logo=apacheairflow&logoColor=white)
 ![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
 
@@ -67,9 +67,10 @@ Serviços orquestrados pelo `docker-compose.yml`:
 |---|---|---|---|
 | `airflow-db` | postgres:16 | — | Banco de metadados do Airflow |
 | `source-db` | postgres:16 | 5433 | Banco de origem com as compras (`retail.user_purchase`), populado automaticamente na primeira subida |
-| `minio` | minio/minio | 9000 / 9001 | Data lake compatível com S3 (API / Console) |
-| `airflow-webserver` | build local (`Dockerfile`) | 8080 | Interface web do Airflow |
+| `minio` | pgsty/minio | 9000 / 9001 | Data lake compatível com S3 (API / Console) |
+| `airflow-apiserver` | build local (`Dockerfile`) | 8080 | Interface web, API REST e Execution API do Airflow 3 |
 | `airflow-scheduler` | build local (`Dockerfile`) | — | Agendador das DAGs |
+| `airflow-dag-processor` | build local (`Dockerfile`) | — | Faz o parse dos arquivos de DAG (processo separado no Airflow 3) |
 | `airflow-init` | build local (`Dockerfile`) | — | Inicialização do banco e do usuário do Airflow |
 | `data-prep` | build local (`Dockerfile`) | — | Baixa e prepara os datasets no volume `pipeline-data` |
 
@@ -103,7 +104,7 @@ Serviços orquestrados pelo `docker-compose.yml`:
 
 - Docker e Docker Compose
 - `make` (opcional, mas recomendado — usado pelos atalhos do projeto)
-- Recursos livres suficientes para rodar Postgres, MinIO, Airflow (webserver + scheduler) e Spark simultaneamente via Docker (recomenda-se ao menos 4 GB de RAM disponíveis)
+- Recursos livres suficientes para rodar Postgres, MinIO, Airflow (api-server, scheduler e dag-processor) e Spark simultaneamente via Docker (recomenda-se ao menos 4 GB de RAM disponíveis)
 
 ## Como Executar
 
@@ -116,7 +117,7 @@ make up
 
 Na primeira execução, o `make up` copia `.env.example` para `.env`. É nesse arquivo que ficam todas as credenciais (bancos, MinIO, usuário do Airflow); o `.env` não é versionado. O `docker-compose.yml`, a DAG, o job Spark e o dashboard leem os valores de lá; o código usa as variáveis `S3_*` por meio de `dags/user_analytics/storage.py`.
 
-Builda a imagem do Airflow (Java, Quarto CLI e dependências do `requirements.txt`) e sobe os dois Postgres (metadados e origem), MinIO, webserver e scheduler.
+Builda a imagem do Airflow (Java, Quarto CLI e dependências do `requirements.txt`) e sobe os dois Postgres (metadados e origem), MinIO, api-server, scheduler e dag-processor.
 
 ### 2. Acessar as interfaces
 
@@ -125,7 +126,7 @@ Builda a imagem do Airflow (Java, Quarto CLI e dependências do `requirements.tx
 | Airflow | http://localhost:8080 | `airflow` | `airflow` |
 | Console MinIO | http://localhost:9001 | `minioadmin` | `minioadmin` |
 
-> Os valores acima são os padrões do `.env.example`, adequados apenas para desenvolvimento local. Para trocá-los, edite o `.env` antes do `make up`.
+> Os valores acima são os padrões do `.env.example`, adequados apenas para desenvolvimento local. Para trocá-los, edite o `.env` antes do `make up`. Se as portas 9000/9001 ou 5433 já estiverem em uso, ajuste `MINIO_API_PORT`, `MINIO_CONSOLE_PORT` e `SOURCE_DB_PORT` no mesmo arquivo.
 
 ### 3. Conexões, banco de origem e execução
 
@@ -170,7 +171,8 @@ Reexecutar uma data sobrescreve apenas a partição dela, então a DAG é idempo
 
 ```bash
 docker compose exec airflow-scheduler \
-  airflow dags backfill -s 2026-12-01 -e 2026-12-03 user_analytics_dag
+  airflow backfill create --dag-id user_analytics_dag \
+    --from-date 2026-12-01 --to-date 2026-12-03
 ```
 
 ## Descrição das Tasks da DAG
@@ -242,18 +244,18 @@ make ci
 | `tests/test_quality.py` | Checagem de qualidade: arquivo válido, arquivo vazio, só com cabeçalho e com `customer_id` nulo |
 | `tests/test_dag.py` | DagBag: a DAG carrega sem erros, `catchup=False`, `max_active_runs=1` e as dependências entre as tasks. Precisa do Airflow instalado; localmente é pulado se ele não existir |
 
-O workflow `.github/workflows/ci.yml` roda os mesmos passos em todo push na `main` e em todo pull request, com o Airflow 2.11 instalado pelas constraints oficiais, então o teste do DagBag sempre roda no CI.
+O workflow `.github/workflows/ci.yml` roda os mesmos passos em todo push na `main` e em todo pull request, com o Airflow 3.4 instalado pelas constraints oficiais, então o teste do DagBag sempre roda no CI.
 
 ## Stack Tecnológica
 
 | Camada | Tecnologia |
 |---|---|
-| Orquestração | Apache Airflow 2.11 (LocalExecutor, Python 3.11) |
+| Orquestração | Apache Airflow 3.4 (TaskFlow API, LocalExecutor, Python 3.11) |
 | Data lake | MinIO (compatível com S3) |
-| Banco relacional | PostgreSQL 13 |
+| Banco relacional | PostgreSQL 16 |
 | Processamento distribuído e ML | PySpark 3.5 (Spark ML) |
-| Transformação analítica | DuckDB 1.2 |
+| Transformação analítica | DuckDB 2.0 |
 | Qualidade de dados | DuckDB (SQL) |
-| Visualização | Quarto CLI 1.3.450 + Plotly Express |
+| Visualização | Quarto CLI 1.11 + Plotly Express |
 | Testes e CI | Pytest, Ruff, GitHub Actions |
 | Containerização | Docker / Docker Compose |

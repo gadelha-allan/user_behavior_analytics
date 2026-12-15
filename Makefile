@@ -19,7 +19,7 @@ clean:
 # Lint e testes (mesmos passos do .github/workflows/ci.yml). O teste do
 # DagBag é pulado se o Airflow não estiver instalado no ambiente.
 ci:
-	pip install -r requirements-dev.txt duckdb==1.2.2
+	pip install -r requirements-dev.txt duckdb==2.0.1
 	ruff check .
 	ruff format --check .
 	pytest

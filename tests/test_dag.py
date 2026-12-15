@@ -13,7 +13,7 @@ import pytest
 if not os.environ.get("CI"):
     pytest.importorskip("airflow")
 
-from airflow.models import DagBag  # noqa: E402
+from airflow.dag_processing.dagbag import DagBag  # noqa: E402
 
 DAGS_FOLDER = Path(__file__).parents[1] / "dags"
 DAG_ID = "user_analytics_dag"
@@ -21,7 +21,7 @@ DAG_ID = "user_analytics_dag"
 
 @pytest.fixture(scope="module")
 def dagbag():
-    return DagBag(dag_folder=str(DAGS_FOLDER), include_examples=False)
+    return DagBag(dag_folder=str(DAGS_FOLDER))
 
 
 def test_dag_carrega_sem_erros(dagbag):
