@@ -1,6 +1,6 @@
 # User Analytics Pipeline
 
-![Airflow](https://img.shields.io/badge/Apache%20Airflow-2.11-017CEE?logo=apacheairflow&logoColor=white)
+![Airflow](https://img.shields.io/badge/Apache%20Airflow-3.4-017CEE?logo=apacheairflow&logoColor=white)
 ![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
 
@@ -67,9 +67,10 @@ Serviços orquestrados pelo `docker-compose.yml`:
 |---|---|---|---|
 | `airflow-db` | postgres:16 | — | Banco de metadados do Airflow |
 | `source-db` | postgres:16 | 5433 | Banco de origem com as compras (`retail.user_purchase`), populado automaticamente na primeira subida |
-| `minio` | minio/minio | 9000 / 9001 | Data lake compatível com S3 (API / Console) |
-| `airflow-webserver` | build local (`Dockerfile`) | 8080 | Interface web do Airflow |
+| `minio` | pgsty/minio | 9000 / 9001 | Data lake compatível com S3 (API / Console) |
+| `airflow-apiserver` | build local (`Dockerfile`) | 8080 | Interface web, API REST e Execution API do Airflow 3 |
 | `airflow-scheduler` | build local (`Dockerfile`) | — | Agendador das DAGs |
+| `airflow-dag-processor` | build local (`Dockerfile`) | — | Faz o parse dos arquivos de DAG (processo separado no Airflow 3) |
 | `airflow-init` | build local (`Dockerfile`) | — | Inicialização do banco e do usuário do Airflow |
 | `data-prep` | build local (`Dockerfile`) | — | Baixa e prepara os datasets no volume `pipeline-data` |
 
@@ -90,7 +91,7 @@ Serviços orquestrados pelo `docker-compose.yml`:
 ├── docker/source-db/initdb/        # Script que cria e popula retail.user_purchase
 ├── scripts/prepare_data.py         # Download e preparo dos datasets (serviço data-prep)
 └── dags/
-    ├── user_analytics_dag.py           # Definição da DAG principal
+    ├── user_analytics_dag.py           # DAG principal (TaskFlow API)
     ├── user_analytics/storage.py       # Configuração do data lake lida do ambiente
     ├── user_analytics/metrics.py       # SQL de métricas e checagem de qualidade (DuckDB)
     ├── jobs/train_sentiment_model.py   # Treino e avaliação do classificador (Spark ML)
@@ -103,7 +104,7 @@ Serviços orquestrados pelo `docker-compose.yml`:
 
 - Docker e Docker Compose
 - `make` (opcional, mas recomendado — usado pelos atalhos do projeto)
-- Recursos livres suficientes para rodar Postgres, MinIO, Airflow (webserver + scheduler) e Spark simultaneamente via Docker (recomenda-se ao menos 4 GB de RAM disponíveis)
+- Recursos livres suficientes para rodar Postgres, MinIO, Airflow (api-server, scheduler e dag-processor) e Spark simultaneamente via Docker (recomenda-se ao menos 4 GB de RAM disponíveis)
 
 ## Como Executar
 
@@ -116,7 +117,7 @@ make up
 
 Na primeira execução, o `make up` copia `.env.example` para `.env`. É nesse arquivo que ficam todas as credenciais (bancos, MinIO, usuário do Airflow); o `.env` não é versionado. O `docker-compose.yml`, a DAG, o job Spark e o dashboard leem os valores de lá; o código usa as variáveis `S3_*` por meio de `dags/user_analytics/storage.py`.
 
-Builda a imagem do Airflow (Java, Quarto CLI e dependências do `requirements.txt`) e sobe os dois Postgres (metadados e origem), MinIO, webserver e scheduler.
+Builda a imagem do Airflow (Java, Quarto CLI e dependências do `requirements.txt`) e sobe os dois Postgres (metadados e origem), MinIO, api-server, scheduler e dag-processor.
 
 ### 2. Acessar as interfaces
 
@@ -125,7 +126,7 @@ Builda a imagem do Airflow (Java, Quarto CLI e dependências do `requirements.tx
 | Airflow | http://localhost:8080 | `airflow` | `airflow` |
 | Console MinIO | http://localhost:9001 | `minioadmin` | `minioadmin` |
 
-> Os valores acima são os padrões do `.env.example`, adequados apenas para desenvolvimento local. Para trocá-los, edite o `.env` antes do `make up`.
+> Os valores acima são os padrões do `.env.example`, adequados apenas para desenvolvimento local. Para trocá-los, edite o `.env` antes do `make up`. Se as portas 9000/9001 ou 5433 já estiverem em uso, ajuste `MINIO_API_PORT`, `MINIO_CONSOLE_PORT` e `SOURCE_DB_PORT` no mesmo arquivo.
 
 ### 3. Conexões, banco de origem e execução
 
@@ -154,7 +155,7 @@ make clean   # remove também o volume pipeline-data (próximo make up baixa de 
 
 ## Layout do data lake e idempotência
 
-Cada execução grava numa partição própria, identificada pela data lógica (`{{ ds }}`) do Airflow:
+Cada execução grava numa partição própria, identificada pela data lógica (`{{ ds }}`) do Airflow. No Airflow 3 uma execução disparada manualmente pode não ter data lógica; nesse caso a partição usa a data em que ela rodou (`run_after`). A regra fica no template `RUN_DATE` da DAG:
 
 ```
 s3://user-analytics/
@@ -170,21 +171,24 @@ Reexecutar uma data sobrescreve apenas a partição dela, então a DAG é idempo
 
 ```bash
 docker compose exec airflow-scheduler \
-  airflow dags backfill -s 2026-12-01 -e 2026-12-03 user_analytics_dag
+  airflow backfill create --dag-id user_analytics_dag \
+    --from-date 2026-12-01 --to-date 2026-12-03
 ```
 
 ## Descrição das Tasks da DAG
 
-| Task | Operador | O que faz |
+A DAG usa a TaskFlow API do Airflow 3 (`airflow.sdk`): as etapas em Python e os jobs Spark são funções decoradas com `@task` e `@task.bash`, e as transferências para o data lake usam os operators do provider Amazon.
+
+| Task | Implementação | O que faz |
 |---|---|---|
 | `create_s3_bucket` | `S3CreateBucketOperator` | Cria o bucket `user-analytics` no MinIO |
-| `movie_review_to_s3` | `LocalFilesystemToS3Operator` | Envia o `movie_review.csv` do volume de dados para `raw/movie_review/dt={{ ds }}/` |
-| `user_purchase_to_s3` | `SqlToS3Operator` | Extrai `retail.user_purchase` do Postgres e grava em `raw/user_purchase/dt={{ ds }}/` |
-| `train_sentiment_model` | `BashOperator` | Treina o classificador de sentimento (Spark ML) no IMDB e salva modelo e métricas em `models/`; pula se o modelo já existir |
-| `movie_classifier` | `BashOperator` | Aplica o modelo às reviews dos clientes e grava `cid`, `positive_review` e `positive_probability` em Parquet em `clean/movie_review/dt={{ ds }}/` |
-| `get_user_behaviour_metric` | `PythonOperator` | Usa DuckDB para unir compras e reviews e calcular métricas por cliente em `analytics/behaviour_metrics/dt={{ ds }}/` |
-| `check_data_quality` | `PythonOperator` | Garante que as métricas da partição não estão vazias e sem `customer_id` nulo |
-| `generate_dashboard` | `PythonOperator` | Renderiza `dashboard.qmd` com Quarto e publica o HTML no MinIO |
+| `movie_review_to_s3` | `LocalFilesystemToS3Operator` | Envia o `movie_review.csv` do volume de dados para `raw/movie_review/dt=AAAA-MM-DD/` |
+| `user_purchase_to_s3` | `SqlToS3Operator` | Extrai `retail.user_purchase` do Postgres e grava em `raw/user_purchase/dt=AAAA-MM-DD/` |
+| `train_sentiment_model` | `@task.bash` | Treina o classificador de sentimento (Spark ML) no IMDB e salva modelo e métricas em `models/`; pula se o modelo já existir |
+| `movie_classifier` | `@task.bash` | Aplica o modelo às reviews dos clientes e grava `cid`, `positive_review` e `positive_probability` em Parquet em `clean/movie_review/dt=AAAA-MM-DD/` |
+| `get_user_behaviour_metric` | `@task` | Usa DuckDB para unir compras e reviews, calcula métricas por cliente em `analytics/behaviour_metrics/dt=AAAA-MM-DD/` e devolve o caminho via XCom |
+| `check_data_quality` | `@task` | Recebe o caminho por XCom e garante que as métricas da partição não estão vazias nem têm `customer_id` nulo; devolve o número de clientes |
+| `generate_dashboard` | `@task` | Renderiza `dashboard.qmd` com Quarto e publica o HTML no MinIO |
 
 **Métricas calculadas por cliente:**
 - `amount_spent` — soma de `quantity × unit_price`
@@ -216,7 +220,7 @@ docker compose exec -e PYTHONPATH=/opt/airflow/dags airflow-scheduler \
 
 ## Dashboard
 
-A task `generate_dashboard` renderiza o `dashboard.qmd` (Quarto + Plotly) numa pasta temporária e publica o HTML em `s3://user-analytics/dashboard/dt={{ ds }}/dashboard.html`. Ele mostra o resumo da partição, os 20 clientes que mais gastaram (coloridos pela fração de reviews positivas) e a mediana do gasto por faixa de reviews positivas.
+A task `generate_dashboard` renderiza o `dashboard.qmd` (Quarto + Plotly) numa pasta temporária e publica o HTML em `s3://user-analytics/dashboard/dt=AAAA-MM-DD/dashboard.html`. Ele mostra o resumo da partição, os 20 clientes que mais gastaram (coloridos pela fração de reviews positivas) e a mediana do gasto por faixa de reviews positivas.
 
 ![Dashboard gerado pela DAG](docs/images/dashboard.png)
 
@@ -240,20 +244,20 @@ make ci
 |---|---|
 | `tests/test_metrics.py` | Roda a SQL de métricas (`dags/user_analytics/metrics.py`) no DuckDB contra as fixtures de `tests/fixtures/` e compara com o resultado calculado à mão (cancelamentos, compras sem cliente, clientes sem review e o caso que multiplicaria o valor gasto se o join viesse antes da agregação) |
 | `tests/test_quality.py` | Checagem de qualidade: arquivo válido, arquivo vazio, só com cabeçalho e com `customer_id` nulo |
-| `tests/test_dag.py` | DagBag: a DAG carrega sem erros, `catchup=False`, `max_active_runs=1` e as dependências entre as tasks. Precisa do Airflow instalado; localmente é pulado se ele não existir |
+| `tests/test_dag.py` | DagBag: a DAG carrega sem erros, `catchup=False`, `max_active_runs=1`, as dependências entre as tasks, a passagem do caminho das métricas por XCom e a data da partição com e sem `logical_date`. Precisa do Airflow instalado; localmente é pulado se ele não existir |
 
-O workflow `.github/workflows/ci.yml` roda os mesmos passos em todo push na `main` e em todo pull request, com o Airflow 2.11 instalado pelas constraints oficiais, então o teste do DagBag sempre roda no CI.
+O workflow `.github/workflows/ci.yml` roda os mesmos passos em todo push na `main` e em todo pull request, com o Airflow 3.4 instalado pelas constraints oficiais, então o teste do DagBag sempre roda no CI.
 
 ## Stack Tecnológica
 
 | Camada | Tecnologia |
 |---|---|
-| Orquestração | Apache Airflow 2.11 (LocalExecutor, Python 3.11) |
+| Orquestração | Apache Airflow 3.4 (TaskFlow API, LocalExecutor, Python 3.11) |
 | Data lake | MinIO (compatível com S3) |
-| Banco relacional | PostgreSQL 13 |
+| Banco relacional | PostgreSQL 16 |
 | Processamento distribuído e ML | PySpark 3.5 (Spark ML) |
-| Transformação analítica | DuckDB 1.2 |
+| Transformação analítica | DuckDB 2.0 |
 | Qualidade de dados | DuckDB (SQL) |
-| Visualização | Quarto CLI 1.3.450 + Plotly Express |
+| Visualização | Quarto CLI 1.11 + Plotly Express |
 | Testes e CI | Pytest, Ruff, GitHub Actions |
 | Containerização | Docker / Docker Compose |

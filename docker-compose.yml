@@ -10,6 +10,13 @@ x-airflow-common:
     AIRFLOW__CORE__EXECUTOR: LocalExecutor
     AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${AIRFLOW_DB_USER:?defina no .env}:${AIRFLOW_DB_PASSWORD:?defina no .env}@airflow-db/${AIRFLOW_DB_NAME:?defina no .env}
     AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+    # Login na interface com o usuário admin criado pelo airflow-init
+    AIRFLOW__CORE__AUTH_MANAGER: airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager
+    # No Airflow 3 as tasks falam com a Execution API do api-server, nunca
+    # direto com o banco de metadados. O segredo JWT precisa ser o mesmo em
+    # todos os componentes.
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
+    AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET:?defina no .env}
     # A DAG já nasce ativa: o scheduler dispara a execução sem passo manual.
     AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "False"
     # Conexões criadas por variável de ambiente (não ficam no banco de metadados)
@@ -81,8 +88,8 @@ services:
   minio:
     image: docker.io/pgsty/minio:RELEASE.2026-08-04T00-00-00Z
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "${MINIO_API_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:?defina no .env}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?defina no .env}
@@ -98,9 +105,10 @@ services:
       _AIRFLOW_WWW_USER_USERNAME: ${AIRFLOW_ADMIN_USER:?defina no .env}
       _AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:?defina no .env}
 
-  airflow-webserver:
+  # Interface web, API REST e Execution API (substitui o webserver do Airflow 2)
+  airflow-apiserver:
     <<: *airflow-common
-    command: webserver
+    command: api-server
     ports:
       - "8080:8080"
     depends_on:
@@ -110,6 +118,14 @@ services:
   airflow-scheduler:
     <<: *airflow-common
     command: scheduler
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+
+  # No Airflow 3 o parse dos arquivos de DAG roda num processo próprio
+  airflow-dag-processor:
+    <<: *airflow-common
+    command: dag-processor
     depends_on:
       airflow-init:
         condition: service_completed_successfully
