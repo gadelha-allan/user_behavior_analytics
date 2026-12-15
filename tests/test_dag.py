@@ -13,6 +13,8 @@ import pytest
 if not os.environ.get("CI"):
     pytest.importorskip("airflow")
 
+from datetime import UTC
+
 from airflow.dag_processing.dagbag import DagBag  # noqa: E402
 
 DAGS_FOLDER = Path(__file__).parents[1] / "dags"
@@ -49,3 +51,29 @@ def test_dependencias_entre_tasks(dagbag):
         "check_data_quality": {"get_user_behaviour_metric"},
         "generate_dashboard": {"check_data_quality"},
     }
+
+
+def test_caminho_das_metricas_passa_por_xcom(dagbag):
+    """A checagem de qualidade recebe o caminho gerado pela task anterior via XCom."""
+    from airflow.sdk.definitions.xcom_arg import XComArg
+
+    dag = dagbag.dags[DAG_ID]
+    check = dag.get_task("check_data_quality")
+    (metrics_path,) = check.op_args
+    assert isinstance(metrics_path, XComArg)
+    assert metrics_path.operator.task_id == "get_user_behaviour_metric"
+
+
+def test_data_da_particao_com_e_sem_logical_date(dagbag):
+    """Execuções agendadas usam a data lógica; manuais sem ela usam o run_after."""
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    from user_analytics_dag import RUN_DATE
+
+    template = dagbag.dags[DAG_ID].get_template_env().from_string(RUN_DATE)
+    dag_run = SimpleNamespace(run_after=datetime(2026, 12, 15, 1, 35, tzinfo=UTC))
+
+    assert template.render(dag_run=dag_run) == "2026-12-15"
+    logical_date = datetime(2026, 12, 10, tzinfo=UTC)
+    assert template.render(dag_run=dag_run, logical_date=logical_date) == "2026-12-10"
