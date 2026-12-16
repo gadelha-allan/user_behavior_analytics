@@ -1,5 +1,6 @@
 # User Analytics Pipeline
 
+[![CI](https://github.com/gadelha-allan/user_behavior_analytics/actions/workflows/ci.yml/badge.svg)](https://github.com/gadelha-allan/user_behavior_analytics/actions/workflows/ci.yml)
 ![Airflow](https://img.shields.io/badge/Apache%20Airflow-3.4-017CEE?logo=apacheairflow&logoColor=white)
 ![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
